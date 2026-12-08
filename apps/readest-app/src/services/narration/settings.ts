@@ -48,13 +48,37 @@ export interface NarrationSettingsState {
 export const MIN_NARRATION_RATE = 0.5;
 export const MAX_NARRATION_RATE = 3;
 
+/**
+ * Persisted-store migrations (exported for regression tests).
+ *
+ * v0 -> v1: dogfood-era stores defaulted provider to 'edge', which made
+ * every voice pick a no-op — move those readers onto the local stack.
+ * v1 -> v2 (Fish-first, 2026-12): Fish Audio is the exclusive cloud voice
+ * path and the local Qwen/Kokoro stack no longer auto-starts or appears in
+ * the primary picker. Readers still parked on 'qwen-local' migrate to
+ * 'fish-audio'; the local provider code remains dormant and the controller
+ * keeps its Edge emergency fallback.
+ */
+export const migrateNarrationSettings = (
+  persisted: unknown,
+  version: number,
+): NarrationSettingsState => {
+  if (persisted && typeof persisted === 'object') {
+    const state = persisted as { provider?: string };
+    if (version < 1) state.provider = 'qwen-local';
+    if (version < 2 && state.provider === 'qwen-local') state.provider = 'fish-audio';
+  }
+  return persisted as NarrationSettingsState;
+};
+
 export const useNarrationSettings = create<NarrationSettingsState>()(
   persist(
     (set) => ({
-      // Palimpsest is TTS-first: the bundled local stack (Kokoro +
-      // Qwen3-TTS) is the primary narrator; Edge is only the graceful
-      // fallback when the local server is unreachable.
-      provider: 'qwen-local',
+      // Fish-first (2026-12 owner decision): Fish Audio is the exclusive
+      // cloud voice path and the default narrator. The local Qwen/Kokoro
+      // stack no longer auto-starts; Edge remains the emergency fallback
+      // when Fish is unkeyed or unreachable.
+      provider: 'fish-audio',
       edgeVoiceId: null,
       elevenlabsApiKey: '',
       elevenlabsVoiceId: null,
@@ -79,16 +103,8 @@ export const useNarrationSettings = create<NarrationSettingsState>()(
     }),
     {
       name: 'palimpsest-narration-settings',
-      version: 1,
-      // v0 stores (dogfood era) defaulted provider to 'edge', which made
-      // every voice pick a no-op — the controller never looked at the
-      // local voice ids. Migrate those readers onto the local stack.
-      migrate: (persisted, version) => {
-        if (version < 1 && persisted && typeof persisted === 'object') {
-          (persisted as { provider?: string }).provider = 'qwen-local';
-        }
-        return persisted as NarrationSettingsState;
-      },
+      version: 2,
+      migrate: migrateNarrationSettings,
       storage: createJSONStorage(() => localStorage),
     },
   ),

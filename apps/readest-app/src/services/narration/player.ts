@@ -15,6 +15,9 @@
  *
  * Emits 'unit-change' CustomEvents ({ unit, index }) — the reader turns the
  * PDF to unit.page and drives follow-along highlight from it.
+ * Emits 'state-change' CustomEvents ({ state }) SYNCHRONOUSLY on every
+ * control transition (play/pause/resume/stop) so transport UI can reconcile
+ * on the next frame instead of polling.
  */
 import type { NarrationUnit } from './index';
 import type { SpeechProvider, SpeechSynthesisResult } from '@/services/tts/providers/types';
@@ -56,6 +59,9 @@ export class NarrationPlayer extends EventTarget {
   #rate = 1;
   #playToken = 0; // invalidates in-flight async work on stop/jump
   #audioCache = new Map<number, Promise<SpeechSynthesisResult>>();
+  // Live synthesis abort handles: a voice switch or stop must cancel obsolete
+  // network requests, not just ignore their results (Fish bills per request).
+  #pendingAborts = new Set<AbortController>();
 
   constructor(opts: NarrationPlayerOptions) {
     super();
@@ -69,6 +75,12 @@ export class NarrationPlayer extends EventTarget {
 
   get state(): PlayerState {
     return this.#state;
+  }
+
+  #setState(state: PlayerState): void {
+    if (this.#state === state) return;
+    this.#state = state;
+    this.dispatchEvent(new CustomEvent('state-change', { detail: { state } }));
   }
 
   /** Engine identity for the professor voice loop (HP-3): the professor
@@ -114,6 +126,7 @@ export class NarrationPlayer extends EventTarget {
 
   #request(text: string): Promise<SpeechSynthesisResult> {
     const controller = new AbortController();
+    this.#pendingAborts.add(controller);
     const timer = setTimeout(
       () => controller.abort(new DOMException('synthesis timeout', 'TimeoutError')),
       NarrationPlayer.SYNTH_TIMEOUT_MS,
@@ -123,7 +136,18 @@ export class NarrationPlayer extends EventTarget {
         { lang: this.#lang, text, voice: this.#voice, pitch: this.#pitch },
         controller.signal,
       )
-      .finally(() => clearTimeout(timer));
+      .finally(() => {
+        clearTimeout(timer);
+        this.#pendingAborts.delete(controller);
+      });
+  }
+
+  /** Abort every in-flight synthesis request (voice switch, stop). */
+  #cancelPending(): void {
+    for (const controller of this.#pendingAborts) {
+      controller.abort(new DOMException('obsolete voice request', 'AbortError'));
+    }
+    this.#pendingAborts.clear();
   }
 
   #synthesize(index: number, overrideText?: string): Promise<SpeechSynthesisResult> {
@@ -177,13 +201,13 @@ export class NarrationPlayer extends EventTarget {
     const token = ++this.#playToken;
     this.#sink.stop();
     this.dispatchEvent(new CustomEvent('resume')); // unblock any paused wait loop
-    let start = this.#nextSpeakable(index, 1);
+    const start = this.#nextSpeakable(index, 1);
     nlog(`narration: playFrom(${index}) -> nextSpeakable ${start}`);
     if (start === null) {
-      this.#state = 'stopped';
+      this.#setState('stopped');
       return;
     }
-    this.#state = 'playing';
+    this.#setState('playing');
     this.#index = start;
 
     // Circuit breaker: an engine that fails EVERY unit (e.g. the voice
@@ -211,7 +235,7 @@ export class NarrationPlayer extends EventTarget {
           nwarn(`narration unit ${i} synthesis failed, skipping`, firstError);
           if (++consecutiveFailures >= 3) {
             nwarn('narration: stopping — the voice engine is failing every unit', firstError);
-            this.#state = 'stopped';
+            this.#setState('stopped');
             return;
           }
           i++;
@@ -224,7 +248,7 @@ export class NarrationPlayer extends EventTarget {
           nwarn(`narration unit ${i} synthesis failed twice, skipping`, secondError);
           if (++consecutiveFailures >= 3) {
             nwarn('narration: stopping — the voice engine is failing every unit', secondError);
-            this.#state = 'stopped';
+            this.#setState('stopped');
             return;
           }
           i++;
@@ -272,22 +296,28 @@ export class NarrationPlayer extends EventTarget {
       i++;
     }
     if (token === this.#playToken) {
-      this.#state = 'stopped';
+      this.#setState('stopped');
       this.dispatchEvent(new CustomEvent('book-ended'));
     }
   }
 
+  /**
+   * Pause is SYNCHRONOUS and idempotent: state flips and 'state-change'
+   * fires before this call returns, even mid-synthesis — the play loop
+   * honors the paused state when its await resolves. Never await anything
+   * here; the transport UI reconciles on the next frame.
+   */
   pause(): void {
     nlog(`narration: control pause() — state=${this.#state} unit=${this.#index}`);
     if (this.#state !== 'playing') return;
-    this.#state = 'paused';
+    this.#setState('paused');
     this.#sink.pause();
   }
 
   resume(): void {
     nlog(`narration: control resume() — state=${this.#state} unit=${this.#index}`);
     if (this.#state !== 'paused') return;
-    this.#state = 'playing';
+    this.#setState('playing');
     this.#sink.resume();
     this.dispatchEvent(new CustomEvent('resume'));
   }
@@ -295,9 +325,49 @@ export class NarrationPlayer extends EventTarget {
   stop(): void {
     nlog(`narration: control stop() — state=${this.#state} unit=${this.#index}`);
     this.#playToken++;
-    this.#state = 'stopped';
+    this.#setState('stopped');
     this.#sink.stop();
+    this.#cancelPending(); // obsolete synthesis must not keep billing
     this.dispatchEvent(new CustomEvent('resume')); // unblock any paused wait loop
+  }
+
+  /**
+   * Switch the narrator's voice mid-session WITHOUT a controller rebuild.
+   * The selection applies synchronously; every cached/prefetched buffer was
+   * synthesized with the old voice, so the cache is dropped and in-flight
+   * requests are aborted. When playback is live, the CURRENT unit restarts
+   * with the new voice as soon as its (network) synthesis is ready — a
+   * paused session stays paused. New-voice audio is never faked: the first
+   * unit waits on the provider like any cold synthesis.
+   */
+  setVoice(voice: string): void {
+    if (!voice || voice === this.#voice) return;
+    this.#applyVoice(voice);
+  }
+
+  /**
+   * Re-synthesize under the SAME voice — for changes the player can't see
+   * (e.g. the Fish model behind the provider changed, so every cached
+   * buffer is stale). Same cancel-and-restart semantics as setVoice.
+   */
+  reloadVoiceAudio(voice: string): void {
+    if (!voice) return;
+    this.#applyVoice(voice);
+  }
+
+  #applyVoice(voice: string): void {
+    nlog(`narration: control setVoice(${voice}) — state=${this.#state} unit=${this.#index}`);
+    this.#voice = voice;
+    this.#audioCache.clear(); // every buffer belongs to the old voice/model
+    this.#cancelPending(); // stale-voice requests are obsolete
+    if (this.#state === 'stopped') return;
+    const wasPaused = this.#state === 'paused';
+    const index = this.#index;
+    // playFrom flips state to 'playing' synchronously before its first
+    // await, so re-pausing right after keeps a paused session paused while
+    // the new-voice synthesis runs underneath.
+    void this.playFrom(index);
+    if (wasPaused) this.pause();
   }
 
   /** Skip to the next speakable unit (plan §5: → next sentence). */

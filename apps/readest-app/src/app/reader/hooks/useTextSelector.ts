@@ -511,6 +511,14 @@ export const useTextSelector = (
 
   const handlePointerUp = async (doc: Document, index: number, ev?: PointerEvent) => {
     isPointerDown.current = false;
+    // The corner auto-turn (#1354) is a mid-drag affordance for extending a
+    // selection across pages. A real release ends that intent: without this
+    // cancel, a dwell armed at the corner fires AFTER the highlight gesture
+    // is over — the liveness check still passes because the released pointer
+    // position and the surviving selection caret both linger in the corner —
+    // and the page flips out from under the fresh selection. (pointercancel
+    // deliberately does NOT cancel: on Android it fires mid-drag.)
+    cancelAutoTurn();
     const mouseDoubleClick = mouseDoubleClickRef.current;
     mouseDoubleClickRef.current = null;
     // A tap (or a long-press shorter than the hold) that never engaged: drop the

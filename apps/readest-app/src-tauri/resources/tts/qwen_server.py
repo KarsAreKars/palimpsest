@@ -22,9 +22,12 @@ contract the app's SpeechProvider can talk to:
        the LLM only diagnoses. Requires sympy + latex2sympy2 (lazy import);
        without them /check returns 503 and voice routes keep working.
 
-The model loads once at startup; generation runs under a lock (MLX is not
-concurrency-safe). ~2x real-time on Apple Silicon — narration pre-builds per
-unit, so playback never waits.
+Models are LAZY (Fish-first lifecycle, 2026-12): nothing — not even the
+voice stack's imports — loads until a /tts request arrives (the app never
+passes --preload; the 'qwen-local' provider is dormant). /check and /stt
+keep working without the TTS engines. Generation runs under a lock (MLX is
+not concurrency-safe). ~2x real-time on Apple Silicon — narration
+pre-builds per unit, so playback never waits.
 
 Run:  <venv>/bin/python qwen_server.py [--port 8737] [--model <hf-id>] [--token <hex>]
 Requires: pip install mlx-audio  (M1+ Mac, ~2GB model download on first run)
@@ -196,29 +199,44 @@ _model_id = MODEL_ID
 _TOKEN = None
 
 
-def _probe_engines() -> dict:
-    """Cheap import-level engine self-test, run ONCE at startup. NO model
-    loading — the cold start stays lazy; this only checks that the voice
-    stack's import-time dependency surface is intact.
+def _spec_ok(*names: str) -> bool:
+    """True when every module is FINDABLE without executing it.
+    `find_spec` on a submodule imports only its parent package — and
+    `misaki`'s top level defers its heavy submodules by design — so this
+    never pulls MLX/spacy into RAM."""
+    import importlib.util
 
-    Why (2026-09-15): `import misaki` top-level DEFERS its submodule deps
-    (spacy, num2words, ...), so a venv missing them passed every probe the
-    app had — then /health stayed green while every Kokoro request 500'd
-    with Broken pipe. The same check as bootstrap_voice.sh's probe, so
-    "healthy" now actually means "can synthesize"."""
+    try:
+        return all(importlib.util.find_spec(name) is not None for name in names)
+    except Exception:
+        return False
+
+
+def _probe_engines() -> dict:
+    """Cheap, IMPORT-FREE engine self-test, run ONCE at startup. NO model
+    loading and NO voice-stack imports — the cold start stays lazy and the
+    idle server costs stdlib-only RAM (Fish-first lifecycle, 2026-12: the
+    local TTS engines are dormant, so this process must not hold MLX in
+    memory 'just in case').
+
+    Why find_spec still suffices (2026-09-15 incident): `import misaki`
+    top-level DEFERS its submodule deps (spacy, num2words, ...), so a venv
+    missing them passed the old weak probe — then /health stayed green
+    while every Kokoro request 500'd with Broken pipe. Checking that every
+    distribution in the voice stack's import surface is FINDABLE
+    (mlx_audio, mlx_whisper, huggingface_hub, spacy, num2words, misaki.en)
+    catches the same missing-dependency class the old eager-import probe
+    did, without executing any of it. Only a /tts request (dormant
+    'qwen-local' provider) ever loads a model now."""
     out = {}
-    try:
-        import mlx_audio, mlx_whisper, huggingface_hub, misaki.en  # noqa: F401
-        out["kokoro"] = True
-    except Exception as e:
-        print(f"[health] kokoro engine import failed: {e}", file=sys.stderr, flush=True)
-        out["kokoro"] = False
-    try:
-        import sympy, latex2sympy2  # noqa: F401
-        out["math"] = True
-    except Exception as e:
-        print(f"[health] math engine import failed: {e}", file=sys.stderr, flush=True)
-        out["math"] = False
+    out["kokoro"] = _spec_ok(
+        "mlx_audio", "mlx_whisper", "huggingface_hub", "spacy", "num2words", "misaki.en"
+    )
+    if not out["kokoro"]:
+        print("[health] kokoro engine deps not findable — local TTS dormant/broken", file=sys.stderr, flush=True)
+    out["math"] = _spec_ok("sympy", "latex2sympy2")
+    if not out["math"]:
+        print("[health] math engine deps not findable — /check will 503", file=sys.stderr, flush=True)
     return out
 
 

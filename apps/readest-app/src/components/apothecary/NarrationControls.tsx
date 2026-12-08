@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { getNarration, type NarrationEntry } from '@/services/narration/speakMode';
 import { useNarrationSettings } from '@/services/narration/settings';
+import { getCachedFishVoices } from '@/services/tts/providers/fishAudio';
 
 const SPEEDS = [0.8, 1, 1.25, 1.5, 2];
 const VOICE_LABELS: Record<string, string> = {
@@ -67,16 +68,24 @@ interface NarrationControlsProps {
 }
 
 const NarrationControls: React.FC<NarrationControlsProps> = ({ bookKey }) => {
+  const provider = useNarrationSettings((s) => s.provider);
   const qwenVoiceId = useNarrationSettings((s) => s.qwenVoiceId);
   const setQwenVoiceId = useNarrationSettings((s) => s.setQwenVoiceId);
+  const fishAudioApiKey = useNarrationSettings((s) => s.fishAudioApiKey);
+  const fishAudioVoiceId = useNarrationSettings((s) => s.fishAudioVoiceId);
+  const setFishAudioVoiceId = useNarrationSettings((s) => s.setFishAudioVoiceId);
   const settingsRate = useNarrationSettings((s) => s.rate);
   const setSettingsRate = useNarrationSettings((s) => s.setRate);
   const _ = useTranslation().t;
   const [, force] = useState(0);
   const [entry, setEntry] = useState<NarrationEntry | undefined>(undefined);
+  // Optimistic transport intent: the button flips on the click frame, then
+  // reconciles with the controller's synchronous 'state-change' event. Null
+  // = show the controller's actual state.
+  const [intentPlaying, setIntentPlaying] = useState<boolean | null>(null);
 
-  // Poll cheaply — 500ms while a session is live (playstate has no event),
-  // 2s discovery otherwise.
+  // Poll cheaply for session DISCOVERY only — play/pause state rides the
+  // controller's 'state-change' event below, so a pause paints next frame.
   useEffect(() => {
     const sync = () => {
       const e = getNarration(bookKey);
@@ -84,16 +93,39 @@ const NarrationControls: React.FC<NarrationControlsProps> = ({ bookKey }) => {
       force((n) => n + 1);
     };
     sync();
-    const t = setInterval(sync, entry?.controller.active ? 500 : 2000);
+    const t = setInterval(sync, entry?.controller.active ? 1000 : 2000);
     return () => clearInterval(t);
   }, [bookKey, entry]);
 
   const controller = entry?.controller;
+
+  // Reconcile optimistic intent with the real player state the moment it
+  // changes (pause/resume/stop/book-end all emit synchronously).
+  useEffect(() => {
+    if (!controller) return undefined;
+    const onStateChange = () => {
+      setIntentPlaying(null);
+      force((n) => n + 1);
+    };
+    controller.addEventListener('state-change', onStateChange);
+    controller.addEventListener('stopped', onStateChange);
+    return () => {
+      controller.removeEventListener('state-change', onStateChange);
+      controller.removeEventListener('stopped', onStateChange);
+    };
+  }, [controller]);
+
   if (!controller?.active) return null;
 
   const rate = controller.player.rate ?? settingsRate;
+  const fishVoices = provider === 'fish-audio' ? getCachedFishVoices(fishAudioApiKey) : null;
+  const fishVoice = fishVoices?.find((v) => v.id === fishAudioVoiceId);
   const voice = qwenVoiceId ?? 'af_heart';
-  const playing = controller.playing;
+  const voiceLabel =
+    provider === 'fish-audio'
+      ? (fishVoice?.name ?? 'Fish').split(/\s+/)[0]!.toUpperCase()
+      : (VOICE_LABELS[voice] ?? voice.toUpperCase());
+  const playing = intentPlaying ?? controller.playing;
 
   const cycleSpeed = () => {
     const next = SPEEDS.reduce(
@@ -105,9 +137,29 @@ const NarrationControls: React.FC<NarrationControlsProps> = ({ bookKey }) => {
     setSettingsRate(target);
   };
   const cycleVoice = () => {
+    if (provider === 'fish-audio') {
+      // Cycle the cached Fish library (no fetch on the click path); the
+      // settings subscription hot-swaps the live session instantly.
+      if (!fishVoices?.length) return;
+      const idx = fishVoices.findIndex((v) => v.id === fishAudioVoiceId);
+      const next = fishVoices[(idx + 1) % fishVoices.length]!;
+      setFishAudioVoiceId(next.id);
+      return;
+    }
     const ids = Object.keys(VOICE_LABELS);
     const next = ids[(ids.indexOf(voice) + 1) % ids.length]!;
     setQwenVoiceId(next);
+  };
+
+  const togglePlay = () => {
+    // Optimistic: paint the pause/play glyph this frame; the controller's
+    // synchronous state-change reconciles (and corrects a failed start).
+    setIntentPlaying(!playing);
+    void controller.togglePlay().finally(() => {
+      // If no state-change arrived (e.g. start failed), fall back to truth.
+      setIntentPlaying(null);
+      force((n) => n + 1);
+    });
   };
 
   return (
@@ -131,7 +183,7 @@ const NarrationControls: React.FC<NarrationControlsProps> = ({ bookKey }) => {
         aria-label={_('Switch voice')}
         title={_('Voice (point of use — more in Integrations)')}
       >
-        {VOICE_LABELS[voice] ?? voice.toUpperCase()}
+        {voiceLabel}
       </button>
       <button
         type='button'
@@ -153,7 +205,7 @@ const NarrationControls: React.FC<NarrationControlsProps> = ({ bookKey }) => {
         type='button'
         className='narration-btn narration-btn--ink'
         aria-label={playing ? _('Pause') : _('Play')}
-        onClick={() => void controller.togglePlay()}
+        onClick={togglePlay}
       >
         {playing ? <PauseIcon /> : <PlayIcon />}
       </button>

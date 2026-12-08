@@ -271,4 +271,42 @@ describe('useTextSelector auto page-turn on corner dwell (#1354)', () => {
 
     expect(h.view.next).toHaveBeenCalledTimes(1);
   });
+
+  // Regression: finishing a highlight whose drag ended in the corner turned the
+  // page AFTER the release — the dwell armed mid-drag fired post-gesture because
+  // the released pointer position and the surviving selection caret both still
+  // satisfied the in-corner liveness check. A selection gesture must never
+  // itself turn a page.
+  test('releasing the pointer in the corner cancels the pending turn', async () => {
+    const { result } = setup();
+    pointerMove(result, 970, 970); // arm the dwell mid-drag
+    await result.current.handlePointerUp(doc, 0); // release before it elapses
+    await advance();
+
+    expect(h.view.next).not.toHaveBeenCalled();
+    expect(h.view.prev).not.toHaveBeenCalled();
+  });
+
+  test('releasing with only the caret in the corner also cancels the turn', async () => {
+    const { result } = setup();
+    caretMove(result, 970, 970); // caret-based engagement (touch selection path)
+    await result.current.handlePointerUp(doc, 0);
+    await advance();
+
+    expect(h.view.next).not.toHaveBeenCalled();
+    expect(h.view.prev).not.toHaveBeenCalled();
+  });
+
+  test('a new drag after release re-arms the corner turn normally', async () => {
+    const { result } = setup();
+    pointerMove(result, 970, 970);
+    await result.current.handlePointerUp(doc, 0);
+    await advance();
+    expect(h.view.next).not.toHaveBeenCalled();
+
+    // The next selection gesture entering the corner turns as designed (#1354).
+    pointerMove(result, 970, 970);
+    await advance();
+    expect(h.view.next).toHaveBeenCalledTimes(1);
+  });
 });

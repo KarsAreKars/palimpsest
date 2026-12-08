@@ -18,7 +18,6 @@ import {
 import { EdgeSpeechTTS } from '@/libs/edgeTTS';
 import type { TTSVoice } from '@/services/tts/types';
 import type { SettingsPanelPanelProp } from './SettingsDialog';
-import QwenVoicePicker from './QwenVoicePicker';
 
 const NarrationPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) => {
   const _ = useTranslation();
@@ -26,7 +25,7 @@ const NarrationPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) =
 
   useEffect(() => {
     onRegisterReset(() => {
-      settings.setProvider('edge');
+      settings.setProvider('fish-audio');
       settings.setEdgeVoiceId(null);
       settings.setElevenlabsApiKey('');
       settings.setElevenlabsVoiceId(null);
@@ -95,18 +94,12 @@ const NarrationPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) =
               )}
             </p>
           )}
-          <label className='flex cursor-pointer items-center gap-2'>
-            <input
-              type='radio'
-              name='narration-provider'
-              className='settings-check'
-              checked={settings.provider === 'qwen-local'}
-              onChange={() => settings.setProvider('qwen-local')}
-            />
-            <span className='text-sm'>
-              {_('Qwen3-TTS + Kokoro — neural voices that run entirely on this device')}
-            </span>
-          </label>
+          {/* Fish-first (2026-12): the local Qwen/Kokoro stack is no longer a
+              primary narrator choice — it doesn't auto-start or hold RAM.
+              The provider code stays dormant ('qwen-local' remains valid in
+              the store); Integrations still exposes the local voice picker
+              for users who run the server themselves. Edge stays the
+              emergency fallback baked into the controller. */}
         </div>
       </div>
 
@@ -128,18 +121,6 @@ const NarrationPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) =
                 </option>
               ))}
           </select>
-        </div>
-      )}
-
-      {settings.provider === 'qwen-local' && (
-        <div>
-          <h3 className='mb-2 text-sm font-semibold'>{_('Local neural voice')}</h3>
-          <QwenVoicePicker />
-          <p className='mt-1 text-xs text-mutedink'>
-            {_(
-              'Kokoro voices (Heart, Adam…) suit long-form listening; Qwen3 voices follow style instructions. If the narrator ever falls back to a built-in voice, the local voices are still warming up — try again in a moment.',
-            )}
-          </p>
         </div>
       )}
 

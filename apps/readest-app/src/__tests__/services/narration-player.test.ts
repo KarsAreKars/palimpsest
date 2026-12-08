@@ -177,3 +177,154 @@ describe('NarrationPlayer', () => {
     expect(sink.played.length).toBeLessThanOrEqual(1);
   });
 });
+
+/** Provider whose syntheses hang until released, recording abort signals. */
+class DeferredProvider implements SpeechProvider {
+  readonly id = 'deferred';
+  readonly label = 'Deferred';
+  requests: { req: SpeechSynthesisRequest; signal: AbortSignal; release: () => void }[] = [];
+
+  async init() {
+    return true;
+  }
+  async getAllVoices() {
+    return [];
+  }
+  synthesize(req: SpeechSynthesisRequest, signal: AbortSignal): Promise<SpeechSynthesisResult> {
+    return new Promise((resolve, reject) => {
+      const entry = {
+        req,
+        signal,
+        release: () =>
+          resolve({
+            audio: new TextEncoder().encode(req.text).buffer as ArrayBuffer,
+            boundaries: [],
+          }),
+      };
+      signal.addEventListener('abort', () => reject(signal.reason));
+      this.requests.push(entry);
+    });
+  }
+}
+
+describe('NarrationPlayer — control responsiveness', () => {
+  it('pause intent applies SYNCHRONOUSLY, even mid-synthesis, and emits state-change in the same frame', async () => {
+    const provider = new DeferredProvider();
+    const sink = new FakeSink();
+    const player = new NarrationPlayer({ provider, sink, voice: 'v1' });
+    player.load([speakUnit(0, 'One.'), speakUnit(1, 'Two.')]);
+    const states: string[] = [];
+    player.addEventListener('state-change', (e) =>
+      states.push((e as CustomEvent<{ state: string }>).detail.state),
+    );
+
+    const done = player.playFrom(0);
+    expect(player.state).toBe('playing'); // play intent is synchronous too
+    expect(states).toEqual(['playing']);
+
+    // Synthesis of 'One.' is still in flight — no awaits since playFrom.
+    player.pause();
+    // The intent must be visible NOW, not after the awaited synthesis.
+    expect(player.state).toBe('paused');
+    expect(states).toEqual(['playing', 'paused']);
+
+    // Idempotent: a second pause is a no-op (no duplicate event/sink call).
+    player.pause();
+    expect(player.state).toBe('paused');
+    expect(states).toEqual(['playing', 'paused']);
+
+    // The paused play loop must not speak after the synthesis resolves.
+    provider.requests.forEach((r) => r.release());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sink.played).toEqual([]);
+
+    player.resume();
+    expect(player.state).toBe('playing');
+    sink.finishCurrent();
+    await done;
+  });
+
+  it('setVoice cancels stale in-flight requests and restarts the current unit with the new voice', async () => {
+    const provider = new DeferredProvider();
+    const sink = new FakeSink();
+    const player = new NarrationPlayer({ provider, sink, voice: 'old-voice', prefetchDepth: 1 });
+    player.load([speakUnit(0, 'One.'), speakUnit(1, 'Two.')]);
+
+    const done = player.playFrom(0);
+    await new Promise((r) => setTimeout(r, 0)); // 'One.' + prefetch in flight
+    const stale = [...provider.requests];
+    expect(stale.length).toBeGreaterThan(0);
+    expect(stale.every((r) => r.req.voice === 'old-voice')).toBe(true);
+
+    player.setVoice('new-voice');
+    // Selection applies synchronously; obsolete requests are aborted, not
+    // merely ignored.
+    expect(player.voice).toBe('new-voice');
+    expect(stale.every((r) => r.signal.aborted)).toBe(true);
+
+    await new Promise((r) => setTimeout(r, 0));
+    const fresh = provider.requests.filter((r) => r.req.voice === 'new-voice');
+    // The CURRENT unit restarted under the new voice (plus next-unit prefetch).
+    expect(fresh.map((r) => r.req.text)).toContain('One.');
+
+    fresh.forEach((r) => r.release());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sink.played[0]).toBe('One.');
+    player.stop();
+    await done;
+  });
+
+  it('setVoice while stopped only updates the selection — nothing plays', async () => {
+    const provider = new DeferredProvider();
+    const sink = new FakeSink();
+    const player = new NarrationPlayer({ provider, sink, voice: 'old-voice' });
+    player.load([speakUnit(0, 'One.')]);
+
+    player.setVoice('new-voice');
+    expect(player.voice).toBe('new-voice');
+    expect(player.state).toBe('stopped');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(provider.requests.length).toBe(0);
+    expect(sink.played).toEqual([]);
+  });
+
+  it('setVoice preserves a paused session: restart synthesizes but does not speak until resume', async () => {
+    const provider = new DeferredProvider();
+    const sink = new FakeSink();
+    const player = new NarrationPlayer({ provider, sink, voice: 'old-voice', prefetchDepth: 0 });
+    player.load([speakUnit(0, 'One.')]);
+
+    const done = player.playFrom(0);
+    await new Promise((r) => setTimeout(r, 0));
+    player.pause();
+    player.setVoice('new-voice');
+    expect(player.state).toBe('paused');
+
+    await new Promise((r) => setTimeout(r, 0));
+    const fresh = provider.requests.filter((r) => r.req.voice === 'new-voice');
+    expect(fresh.map((r) => r.req.text)).toEqual(['One.']);
+    fresh.forEach((r) => r.release());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sink.played).toEqual([]); // paused: synthesized, not spoken
+
+    player.resume();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sink.played).toEqual(['One.']);
+    sink.finishCurrent();
+    await done;
+  });
+
+  it('stop() aborts in-flight synthesis so obsolete requests do not keep billing', async () => {
+    const provider = new DeferredProvider();
+    const sink = new FakeSink();
+    const player = new NarrationPlayer({ provider, sink, voice: 'v1' });
+    player.load([speakUnit(0, 'One.')]);
+
+    const done = player.playFrom(0);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(provider.requests.length).toBe(1);
+    player.stop();
+    expect(provider.requests[0]!.signal.aborted).toBe(true);
+    await done;
+  });
+});

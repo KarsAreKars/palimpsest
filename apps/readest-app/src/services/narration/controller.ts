@@ -18,7 +18,7 @@ import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import { nlog, nwarn } from './log';
 import { EdgeSpeechProvider } from '@/services/tts/providers/edge';
 import { ElevenLabsProvider } from '@/services/tts/providers/elevenlabs';
-import { FishAudioProvider } from '@/services/tts/providers/fishAudio';
+import { FishAudioProvider, type FishAudioModel } from '@/services/tts/providers/fishAudio';
 import type { SpeechProvider } from '@/services/tts/providers/types';
 import { NarrationPlayer, type AudioSink } from './player';
 import { NarrationEdgeProvider } from './narrationEdgeProvider';
@@ -74,6 +74,10 @@ export class NarrationController extends EventTarget {
     this.#player.addEventListener('book-ended', () =>
       this.dispatchEvent(new CustomEvent('book-ended')),
     );
+    // Transport UI reconciles play/pause on the next frame, not on a poll.
+    this.#player.addEventListener('state-change', (e) => {
+      this.dispatchEvent(new CustomEvent('state-change', { detail: (e as CustomEvent).detail }));
+    });
   }
 
   /**
@@ -308,6 +312,32 @@ export class NarrationController extends EventTarget {
 
   setRate(rate: number): void {
     this.#player.setRate(rate);
+  }
+
+  /**
+   * Hot-swap the Fish Audio voice (and optionally model) mid-session
+   * WITHOUT tearing down the controller: the existing provider instance is
+   * reused (no re-init, no voice-list refetch — the library is cached in
+   * the provider module), obsolete synthesis is cancelled, and the current
+   * unit restarts with the new voice as soon as its audio is ready.
+   * Returns false when the live provider isn't Fish Audio (e.g. the session
+   * fell back to Edge) — the caller should rebuild the session instead.
+   */
+  applyFishVoice(voice: string | null, model?: FishAudioModel): boolean {
+    const provider = this.#player.provider;
+    if (!(provider instanceof FishAudioProvider)) return false;
+    const modelChanged = !!model && model !== provider.modelId;
+    const nextVoice = voice ?? this.#player.voice;
+    if (!modelChanged && nextVoice === this.#player.voice) return true; // no-op
+    if (modelChanged && model) provider.setModel(model);
+    if (nextVoice !== this.#player.voice) {
+      this.#player.setVoice(nextVoice);
+    } else {
+      // Same voice, new model: cached audio is model-stale, so force the
+      // same cancel-and-restart path a voice change takes.
+      this.#player.reloadVoiceAudio(nextVoice);
+    }
+    return true;
   }
 
   stop(): void {

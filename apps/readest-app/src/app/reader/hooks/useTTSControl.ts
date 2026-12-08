@@ -855,8 +855,27 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       emitPlaybackState('playing');
       setTTSEnabled(bookKey, true);
       setNarrationSpeakMode(bookKey, true);
-      const page = (getBookProgress(bookKey)?.index ?? 0) + 1;
-      void narration.controller.startFromPage(page);
+      // A selection-speak carries the selected range (and its section index,
+      // which for fixed-layout narration books IS the 0-based page). Narration
+      // must begin at the first narration unit intersecting THAT range — the
+      // old path ignored the range and started at the top of the page the view
+      // happened to sit on, i.e. paragraphs above the selection. Resolution
+      // floor: startFromWord fuzzy-matches the selection's first word inside
+      // the page's MD span, so a first word repeated earlier on the same page
+      // can still anchor a little early; the unit's intra-offset is honored
+      // from the matched word onward.
+      const selectionIndex = typeof index === 'number' ? index : null;
+      const selectionPage = (selectionIndex ?? getBookProgress(bookKey)?.index ?? 0) + 1;
+      const firstWord = (range as Range | undefined)?.toString().trim().split(/\s+/)[0];
+      if (firstWord) {
+        const started = await narration.controller
+          .startFromWord(selectionPage, firstWord)
+          .catch(() => false);
+        if (started) return;
+        // Unresolvable word (no page span / no plausible match): fall through
+        // to the selection's own page rather than wherever the view sits.
+      }
+      void narration.controller.startFromPage(selectionPage);
       return;
     }
     // Guard against concurrent starts (e.g. rapid double-clicks on the TTS

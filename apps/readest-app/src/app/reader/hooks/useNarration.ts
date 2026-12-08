@@ -188,20 +188,38 @@ export const useNarration = ({ bookKey }: { bookKey: string }) => {
     };
   }, [bookKey, appService, getBookData, getView]);
 
-  // ── live settings: voice/provider changes rebuild the session ─────────────
+  // ── live settings: Fish voice/model hot-swap; provider changes rebuild ────
   useEffect(() => {
     if (!available) return undefined;
     return useNarrationSettings.subscribe((state, prev) => {
       const controller = controllerRef.current;
       if (!controller) return;
       if (state.rate !== prev.rate) controller.player.setRate(state.rate);
+      // Fish voice/model pick: update the selection IMMEDIATELY on the live
+      // provider (cancel stale synthesis, restart the current unit with the
+      // new voice once its audio arrives). No controller rebuild, no
+      // provider re-init, no voice-list refetch — the library is cached.
+      const fishPickChanged =
+        state.fishAudioVoiceId !== prev.fishAudioVoiceId ||
+        state.fishAudioModel !== prev.fishAudioModel;
+      if (
+        fishPickChanged &&
+        state.provider === 'fish-audio' &&
+        prev.provider === 'fish-audio' &&
+        state.fishAudioApiKey === prev.fishAudioApiKey &&
+        controller.applyFishVoice(state.fishAudioVoiceId, state.fishAudioModel)
+      ) {
+        return;
+      }
       const voiceFieldsChanged =
         state.provider !== prev.provider ||
         state.qwenVoiceId !== prev.qwenVoiceId ||
         state.elevenlabsApiKey !== prev.elevenlabsApiKey ||
         state.elevenlabsVoiceId !== prev.elevenlabsVoiceId ||
         state.elevenlabsTier !== prev.elevenlabsTier ||
-        state.edgeVoiceId !== prev.edgeVoiceId;
+        state.edgeVoiceId !== prev.edgeVoiceId ||
+        state.fishAudioApiKey !== prev.fishAudioApiKey ||
+        fishPickChanged;
       if (voiceFieldsChanged) void rebuildRef.current?.();
     });
   }, [available]);

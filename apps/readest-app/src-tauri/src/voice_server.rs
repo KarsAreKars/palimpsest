@@ -1,5 +1,22 @@
 //! Palimpsest voice server auto-start, with strict app ownership.
 //!
+//! Fish-first lifecycle (2026-12 owner decision): Fish Audio is the
+//! exclusive cloud narrator; the local Qwen/Kokoro TTS engines are DORMANT.
+//! What still auto-starts here is only the thin stdlib HTTP shim
+//! (qwen_server.py), because the same process serves the non-TTS services
+//! the professor needs — deterministic math checking (/check) and Whisper
+//! transcription (/stt). Two guards keep local TTS from costing anything
+//! "just in case":
+//!   * interpreter selection and the server's engine self-test use
+//!     importlib.util.find_spec probes — MLX/misaki/spacy are NEVER
+//!     imported at launch (previously both probes imported the whole voice
+//!     stack, hundreds of MB of RAM before any narration was requested);
+//!   * the TTS models stay lazy inside the server (no --preload is ever
+//!     passed) and the one-shot bootstrap AUTO-REPAIR no longer runs at
+//!     launch — it is opt-in via PALIMPSEST_VOICE_AUTOREPAIR=1. A /tts
+//!     request only arrives if the user explicitly re-selects the dormant
+//!     'qwen-local' provider, and only then does a model load.
+//!
 //! On launch, probe the local narration server (qwen_server.py, port 8737)
 //! with an adopt-or-evict strategy:
 //!   * `/health` answers with our ownership token  -> adopt it, no spawn.
@@ -213,19 +230,29 @@ fn resolve_server_script(app: &AppHandle) -> Result<PathBuf, String> {
     Err("qwen_server.py not found (set PALIMPSEST_TTS_SCRIPT)".to_string())
 }
 
-/// The same import check bootstrap_voice.sh uses: a TTS interpreter must
-/// import the voice stack — including `misaki.en`, because top-level
-/// `import misaki` DEFERS its submodule deps (spacy, num2words, ...). The
-/// old weak probe (`import misaki`) let a venv missing those pass, get
-/// chosen, and then every Kokoro request 500'd with Broken pipe while
-/// /health stayed green (owner's incident, 2026-09-15). Probing per
-/// candidate beats an existence check — a wrong interpreter spawns, dies
-/// on import, and we poll a dead port for 120 s. The hpub/marker venvs are
-/// deliberately NOT candidates: they lack mlx-audio.
+/// Interpreter capability probe. Historically this IMPORTED the voice
+/// stack (`import mlx_audio, mlx_whisper, ...`) in a throwaway subprocess —
+/// correct (it caught the 2026-09-15 incident's venv missing spacy behind
+/// misaki's deferred submodules) but it loaded MLX + friends into RAM on
+/// every app launch just to pick an interpreter. Fish-first, the local TTS
+/// engines are dormant, so the probe now uses `importlib.util.find_spec`:
+/// no module is executed, yet a venv missing any distribution in the voice
+/// stack's import surface (mlx_audio, mlx_whisper, huggingface_hub, spacy,
+/// num2words, misaki.en) is still rejected — the same dependency surface
+/// bootstrap_voice.sh's probe checks. `find_spec("misaki.en")` imports only
+/// the thin `misaki` package (whose top level defers its heavy submodules
+/// by design). The hpub/marker venvs are deliberately NOT candidates: they
+/// lack mlx-audio.
+/// The probe snippet, a const so tests can assert it stays import-free.
+#[cfg(all(desktop, not(windows)))]
+const VOICE_PROBE_SNIPPET: &str = "import importlib.util as u, sys; \
+     mods = ['mlx_audio', 'mlx_whisper', 'huggingface_hub', 'spacy', 'num2words', 'misaki.en']; \
+     sys.exit(0 if all(u.find_spec(m) is not None for m in mods) else 1)";
+
 #[cfg(all(desktop, not(windows)))]
 fn voice_imports_ok(python: &str) -> bool {
     std::process::Command::new(python)
-        .args(["-c", "import mlx_audio, mlx_whisper, huggingface_hub, misaki.en"])
+        .args(["-c", VOICE_PROBE_SNIPPET])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -378,16 +405,20 @@ fn today_string() -> String {
         .unwrap_or_default()
         .as_secs()
         / 86_400) as i64;
-    // Howard Hinnant's civil_from_days.
+    // Howard Hinnant's civil_from_days. The year-of-era (yoe) — NOT the
+    // era-adjusted year — feeds the day-of-year math; the previous version
+    // added era*400 before computing doy, yielding garbage like
+    // "2027--23859--21" (harmless only because the marker compares the
+    // string against itself; caught by repair_marker_date_is_well_formed).
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let y = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365 + era * 400;
-    let doy = doe - (365 * y + y / 4 - y / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
+    let doe = z - era * 146_097; // day of era: [0, 146096]
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // month index: [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -463,7 +494,11 @@ async fn run_voice_bootstrap(app: &AppHandle) -> Result<(), String> {
     }
 }
 
-/// One-shot engine self-repair (2026-09-15 incident: the chosen venv
+/// One-shot engine self-repair, OPT-IN since the Fish-first lifecycle
+/// (2026-12): gated on PALIMPSEST_VOICE_AUTOREPAIR=1 at the top of the
+/// function, so the launch path never downloads/repairs the local voice
+/// stack. Original rationale kept for when the repair is explicitly
+/// enabled — (2026-09-15 incident: the chosen venv
 /// passed the old weak `import misaki` probe but lacked spacy/num2words,
 /// so /health was green while every Kokoro request 500'd with Broken
 /// pipe — the user sat with silently-dead voices). Called by the
@@ -483,6 +518,14 @@ async fn run_voice_bootstrap(app: &AppHandle) -> Result<(), String> {
 ///      covers playback).
 #[cfg(all(desktop, not(windows)))]
 async fn engine_self_repair(app: &AppHandle, adopted: bool) {
+    // Fish-first (2026-12): no launch-time auto-repair. The bootstrap
+    // downloads the whole voice stack (minutes of network, GBs of disk, a
+    // model-sized RAM spike) to fix engines the default narrator no longer
+    // uses. Repair stays available, opt-in, via PALIMPSEST_VOICE_AUTOREPAIR=1
+    // (support/dogfood), and the code path is otherwise dormant.
+    if std::env::var("PALIMPSEST_VOICE_AUTOREPAIR").ok().as_deref() != Some("1") {
+        return;
+    }
     if shutdown_flag(app) {
         return;
     }
@@ -870,4 +913,41 @@ pub async fn restart_voice_server(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 pub async fn restart_voice_server(_app: AppHandle) -> Result<bool, String> {
     Ok(false)
+}
+
+#[cfg(all(test, desktop, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpreter_probe_rejects_a_non_python_binary() {
+        // The find_spec-based probe must fail closed: a binary that can't
+        // run the probe snippet is never chosen as the voice interpreter.
+        assert!(!voice_imports_ok("/bin/false"));
+        assert!(!voice_imports_ok("/nonexistent/python"));
+    }
+
+    #[test]
+    fn interpreter_probe_snippet_is_import_free() {
+        // Fish-first lifecycle guard: interpreter selection must never
+        // execute the voice stack. The probe is find_spec-only; a real
+        // `import mlx_audio` here would load MLX into RAM at every launch.
+        assert!(VOICE_PROBE_SNIPPET.contains("find_spec"));
+        for module in ["mlx_audio", "mlx_whisper", "huggingface_hub", "spacy"] {
+            assert!(!VOICE_PROBE_SNIPPET.contains(&format!("import {module}")));
+        }
+    }
+
+    #[test]
+    fn repair_marker_date_is_well_formed() {
+        let today = today_string();
+        assert_eq!(today.len(), 10);
+        assert!(today.chars().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                c == '-'
+            } else {
+                c.is_ascii_digit()
+            }
+        }));
+    }
 }

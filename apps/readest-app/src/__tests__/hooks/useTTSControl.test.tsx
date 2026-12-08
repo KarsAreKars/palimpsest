@@ -1170,3 +1170,81 @@ describe('useTTSControl gap control (handleSetSentenceGap / handleSupportsGapCon
     expect(mockViewSettings.ttsParagraphGap).toBe(0.24);
   });
 });
+
+// Palimpsest narration session: a selection-speak ("Speak" on the selection
+// toolbar) must begin narration at the FIRST narration unit intersecting the
+// selected range — not at the top of the page the view happens to sit on.
+// The old path ignored the event's range/index entirely and called
+// startFromPage(progress.index + 1), so narration restarted a couple of
+// paragraphs above the selection (the page top).
+describe('useTTSControl narration selection-speak', () => {
+  const fakeNarrationController = () => ({
+    active: true,
+    playing: true,
+    paused: false,
+    startFromPage: vi.fn().mockResolvedValue(undefined),
+    startFromWord: vi.fn().mockResolvedValue(true),
+    stop: vi.fn(),
+    togglePlay: vi.fn().mockResolvedValue(undefined),
+    next: vi.fn().mockResolvedValue(undefined),
+    prev: vi.fn().mockResolvedValue(undefined),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+
+  let controller: ReturnType<typeof fakeNarrationController>;
+
+  beforeEach(async () => {
+    ttsControllerInstances.length = 0;
+    pendingInitResolvers.length = 0;
+    controller = fakeNarrationController();
+    const { registerNarration } = await import('@/services/narration/speakMode');
+    registerNarration('book-1', {
+      controller: controller as never,
+      speakMode: false,
+    });
+  });
+
+  afterEach(async () => {
+    const { unregisterNarration } = await import('@/services/narration/speakMode');
+    unregisterNarration('book-1');
+    cleanup();
+  });
+
+  const dispatchSpeak = async (detail: Record<string, unknown>) => {
+    render(<Harness />);
+    await act(async () => {
+      const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1', ...detail });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await p;
+    });
+  };
+
+  it('starts narration at the selected range, not the current page top', async () => {
+    // The selection sits on page 5 (section index 4) while the view's
+    // progress happens to be on page 1 (mockProgress.index = 0).
+    const range = { toString: () => '  selected words here ' } as Range;
+    await dispatchSpeak({ range, index: 4 });
+
+    expect(controller.startFromWord).toHaveBeenCalledWith(5, 'selected');
+    expect(controller.startFromPage).not.toHaveBeenCalled();
+    // The classic synthesizer path must not spin up alongside narration.
+    expect(ttsControllerInstances.length).toBe(0);
+  });
+
+  it('falls back to the selection page (not the view page) when the word cannot be resolved', async () => {
+    controller.startFromWord.mockResolvedValue(false);
+    const range = { toString: () => 'unmatchable ✕✕✕' } as Range;
+    await dispatchSpeak({ range, index: 4 });
+
+    expect(controller.startFromWord).toHaveBeenCalledWith(5, 'unmatchable');
+    expect(controller.startFromPage).toHaveBeenCalledWith(5);
+  });
+
+  it('starts at the current page when no selection is given (footer button)', async () => {
+    await dispatchSpeak({});
+
+    expect(controller.startFromWord).not.toHaveBeenCalled();
+    expect(controller.startFromPage).toHaveBeenCalledWith((mockProgress.index ?? 0) + 1);
+  });
+});

@@ -14,6 +14,38 @@ export type FishAudioModel = (typeof FISH_AUDIO_MODELS)[number];
 
 const API_BASE = 'https://api.fish.audio';
 
+/**
+ * Voice-library cache, keyed by API key. The library changes rarely (voices
+ * are trained, not edited per session), but every controller load and every
+ * settings-form mount used to pay two /model page fetches — and a voice
+ * switch used to pay them AGAIN inside the rebuilt controller. Sharing one
+ * cache (with in-flight dedup) across provider instances makes a voice
+ * switch network-free on the listing side; only the new voice's audio
+ * synthesis still hits the network. 10-minute TTL keeps new community
+ * voices discoverable within a session.
+ */
+const VOICE_CACHE_TTL_MS = 10 * 60 * 1000;
+interface VoiceCacheEntry {
+  at: number;
+  voices: TTSVoice[];
+  inflight: Promise<TTSVoice[]> | null;
+}
+const voiceListCache = new Map<string, VoiceCacheEntry>();
+
+/** Synchronous peek at the cached voice library (UI chips/labels). Null when
+ * nothing fresh is cached — callers must not fetch on the render path. */
+export function getCachedFishVoices(apiKey: string): TTSVoice[] | null {
+  const entry = voiceListCache.get(apiKey);
+  if (!entry || Date.now() - entry.at > VOICE_CACHE_TTL_MS) return null;
+  return entry.voices;
+}
+
+/** Test hook / key-rotation hygiene: drop cached libraries. */
+export function clearFishVoiceCache(apiKey?: string): void {
+  if (apiKey === undefined) voiceListCache.clear();
+  else voiceListCache.delete(apiKey);
+}
+
 interface FishModel {
   _id: string;
   type: 'svc' | 'tts';
@@ -42,11 +74,22 @@ export class FishAudioProvider implements SpeechProvider {
     return this.#model;
   }
 
+  /**
+   * Hot-swap the synthesis model without rebuilding the provider (the model
+   * rides a per-request header, so nothing else is baked in). Callers own
+   * invalidating any audio cached under the old model.
+   */
+  setModel(model: FishAudioModel): void {
+    this.#model = model;
+  }
+
   #headers(): HeadersInit {
     return { Authorization: `Bearer ${this.#apiKey}` };
   }
 
   async init(): Promise<boolean> {
+    // A fresh cached voice list already proves the key works — skip the probe.
+    if (getCachedFishVoices(this.#apiKey)) return true;
     try {
       const res = await this.#fetch(`${API_BASE}/model?page_size=1&page_number=1`, {
         headers: this.#headers(),
@@ -59,6 +102,24 @@ export class FishAudioProvider implements SpeechProvider {
   }
 
   async getAllVoices(): Promise<TTSVoice[]> {
+    const cached = voiceListCache.get(this.#apiKey);
+    if (cached) {
+      if (cached.inflight) return cached.inflight; // dedup concurrent callers
+      if (Date.now() - cached.at <= VOICE_CACHE_TTL_MS) return cached.voices;
+    }
+    const entry: VoiceCacheEntry = {
+      at: cached?.at ?? 0,
+      voices: cached?.voices ?? [],
+      inflight: null,
+    };
+    entry.inflight = this.#fetchVoices().finally(() => {
+      entry.inflight = null;
+    });
+    voiceListCache.set(this.#apiKey, entry);
+    return entry.inflight;
+  }
+
+  async #fetchVoices(): Promise<TTSVoice[]> {
     const pages = await Promise.all(
       [1, 2].map(async (pageNumber) => {
         const res = await this.#fetch(
@@ -80,7 +141,13 @@ export class FishAudioProvider implements SpeechProvider {
         // book-language preference while leaving the full library available.
         lang: v.languages?.[0] || 'en',
       }));
-    return [...new Map(voices.map((voice) => [voice.id, voice])).values()];
+    const deduped = [...new Map(voices.map((voice) => [voice.id, voice])).values()];
+    const entry = voiceListCache.get(this.#apiKey);
+    if (entry) {
+      entry.voices = deduped;
+      entry.at = Date.now();
+    }
+    return deduped;
   }
 
   async synthesize(
