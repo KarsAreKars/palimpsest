@@ -14,9 +14,10 @@ import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import type { TTSVoice } from '@/services/tts/types';
 import SubPageHeader from './SubPageHeader';
 import QwenVoicePicker from './QwenVoicePicker';
+import FishAudioForm from './FishAudioForm';
 import { BoxedList, NavigationRow, SectionTitle, SettingLabel, SettingsRow } from './primitives';
 
-type SubPage = 'prof' | 'elevenlabs' | 'voice' | null;
+type SubPage = 'prof' | 'elevenlabs' | 'fish-audio' | 'voice' | null;
 
 /**
  * Integrations panel — AI providers only (PRODUCT.md: Integrations = AI
@@ -68,6 +69,12 @@ const IntegrationsPanel: React.FC = () => {
         <ElevenLabsForm onBack={() => setSubPage(null)} />
       </div>
     );
+  if (subPage === 'fish-audio')
+    return (
+      <div className='my-4 w-full'>
+        <FishAudioForm onBack={() => setSubPage(null)} />
+      </div>
+    );
   if (subPage === 'voice')
     return (
       <div className='my-4 w-full'>
@@ -81,6 +88,12 @@ const IntegrationsPanel: React.FC = () => {
     : _('Not connected');
   const elevenlabsStatus = narration.elevenlabsApiKey
     ? narration.elevenlabsVoiceId
+      ? _('Connected')
+      : _('Key saved')
+    : _('Not connected');
+
+  const fishAudioStatus = narration.fishAudioApiKey
+    ? narration.fishAudioVoiceId
       ? _('Connected')
       : _('Key saved')
     : _('Not connected');
@@ -111,6 +124,12 @@ const IntegrationsPanel: React.FC = () => {
               title={_('ElevenLabs voice')}
               status={elevenlabsStatus}
               onClick={() => setSubPage('elevenlabs')}
+            />
+            <NavigationRow
+              icon={RiMicLine}
+              title={_('Fish Audio voice')}
+              status={fishAudioStatus}
+              onClick={() => setSubPage('fish-audio')}
             />
             <NavigationRow
               icon={RiUserVoiceLine}

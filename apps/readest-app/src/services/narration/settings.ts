@@ -13,8 +13,9 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import type { ElevenLabsModelTier } from '@/services/tts/providers/elevenlabs';
+import type { FishAudioModel } from '@/services/tts/providers/fishAudio';
 
-export type NarrationProviderId = 'edge' | 'elevenlabs' | 'qwen-local';
+export type NarrationProviderId = 'edge' | 'elevenlabs' | 'fish-audio' | 'qwen-local';
 
 export interface NarrationSettingsState {
   provider: NarrationProviderId;
@@ -26,6 +27,9 @@ export interface NarrationSettingsState {
   qwenVoiceId: string | null;
   /** flash = low latency (default; click-to-speak wants speed), quality = long listens. */
   elevenlabsTier: ElevenLabsModelTier;
+  fishAudioApiKey: string;
+  fishAudioVoiceId: string | null;
+  fishAudioModel: FishAudioModel;
   /** Playback rate, remembered across sessions (per-book memory comes later). */
   rate: number;
 
@@ -35,6 +39,9 @@ export interface NarrationSettingsState {
   setElevenlabsVoiceId(id: string | null): void;
   setQwenVoiceId(id: string | null): void;
   setElevenlabsTier(tier: ElevenLabsModelTier): void;
+  setFishAudioApiKey(key: string): void;
+  setFishAudioVoiceId(id: string | null): void;
+  setFishAudioModel(model: FishAudioModel): void;
   setRate(rate: number): void;
 }
 
@@ -53,6 +60,9 @@ export const useNarrationSettings = create<NarrationSettingsState>()(
       elevenlabsVoiceId: null,
       qwenVoiceId: null,
       elevenlabsTier: 'flash',
+      fishAudioApiKey: '',
+      fishAudioVoiceId: null,
+      fishAudioModel: 's2.1-pro-free',
       rate: 1,
 
       setProvider: (provider) => set({ provider }),
@@ -61,6 +71,9 @@ export const useNarrationSettings = create<NarrationSettingsState>()(
       setElevenlabsVoiceId: (elevenlabsVoiceId) => set({ elevenlabsVoiceId }),
       setQwenVoiceId: (qwenVoiceId) => set({ qwenVoiceId }),
       setElevenlabsTier: (elevenlabsTier) => set({ elevenlabsTier }),
+      setFishAudioApiKey: (fishAudioApiKey) => set({ fishAudioApiKey }),
+      setFishAudioVoiceId: (fishAudioVoiceId) => set({ fishAudioVoiceId }),
+      setFishAudioModel: (fishAudioModel) => set({ fishAudioModel }),
       setRate: (rate) =>
         set({ rate: Math.min(MAX_NARRATION_RATE, Math.max(MIN_NARRATION_RATE, rate)) }),
     }),

@@ -31,6 +31,9 @@ const NarrationPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) =
       settings.setElevenlabsApiKey('');
       settings.setElevenlabsVoiceId(null);
       settings.setElevenlabsTier('flash');
+      settings.setFishAudioApiKey('');
+      settings.setFishAudioVoiceId(null);
+      settings.setFishAudioModel('s2.1-pro-free');
       settings.setRate(1);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -73,6 +76,23 @@ const NarrationPanel: React.FC<SettingsPanelPanelProp> = ({ onRegisterReset }) =
           {settings.provider === 'elevenlabs' && (
             <p className='mt-1 text-xs text-mutedink'>
               {_('The key and voice live under Settings → Integrations → ElevenLabs voice.')}
+            </p>
+          )}
+          <label className='flex cursor-pointer items-center gap-2'>
+            <input
+              type='radio'
+              name='narration-provider'
+              className='settings-check'
+              checked={settings.provider === 'fish-audio'}
+              onChange={() => settings.setProvider('fish-audio')}
+            />
+            <span className='text-sm'>{_('Fish Audio — cloud voices, uses your API key')}</span>
+          </label>
+          {settings.provider === 'fish-audio' && (
+            <p className='mt-1 text-xs text-mutedink'>
+              {_(
+                'The key, model, and voice live under Settings → Integrations → Fish Audio voice.',
+              )}
             </p>
           )}
           <label className='flex cursor-pointer items-center gap-2'>

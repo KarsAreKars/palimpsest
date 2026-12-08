@@ -18,6 +18,7 @@ import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import { nlog, nwarn } from './log';
 import { EdgeSpeechProvider } from '@/services/tts/providers/edge';
 import { ElevenLabsProvider } from '@/services/tts/providers/elevenlabs';
+import { FishAudioProvider } from '@/services/tts/providers/fishAudio';
 import type { SpeechProvider } from '@/services/tts/providers/types';
 import { NarrationPlayer, type AudioSink } from './player';
 import { NarrationEdgeProvider } from './narrationEdgeProvider';
@@ -140,6 +141,19 @@ export class NarrationController extends EventTarget {
         nwarn('narration: ElevenLabs unavailable, falling back to Edge');
         provider = edgeProvider();
       }
+    } else if (settings.provider === 'fish-audio' && settings.fishAudioApiKey) {
+      const fish = new FishAudioProvider({
+        apiKey: settings.fishAudioApiKey,
+        model: settings.fishAudioModel,
+        fetchImpl: getAIFetch(),
+      });
+      const ok = await fish.init().catch(() => false);
+      if (ok) {
+        provider = fish;
+      } else {
+        nwarn('narration: Fish Audio unavailable, falling back to Edge');
+        provider = edgeProvider();
+      }
     } else if (settings.provider === 'qwen-local') {
       // Local Qwen3-TTS server (A9): probe /health, fall back to Edge when
       // the user hasn't started the server — never leave the book voiceless.
@@ -155,7 +169,7 @@ export class NarrationController extends EventTarget {
       provider = edgeProvider();
     }
     nlog(`narration: provider=${provider.id}`);
-    if (!deps.provider && provider.id !== 'elevenlabs') {
+    if (!deps.provider && provider.id !== 'elevenlabs' && provider.id !== 'fish-audio') {
       const ok = await provider.init().catch(() => false);
       if (!ok) {
         console.warn('narration: speech engine unavailable');
@@ -178,6 +192,18 @@ export class NarrationController extends EventTarget {
       voice = settings.elevenlabsVoiceId ?? langVoices[0]?.id ?? voices[0]?.id ?? '';
       if (!voice) {
         console.warn('narration: ElevenLabs returned no voices');
+        return null;
+      }
+    } else if (provider.id === 'fish-audio') {
+      voice =
+        (settings.fishAudioVoiceId && voices.some((v) => v.id === settings.fishAudioVoiceId)
+          ? settings.fishAudioVoiceId
+          : undefined) ??
+        langVoices[0]?.id ??
+        voices[0]?.id ??
+        '';
+      if (!voice) {
+        console.warn('narration: Fish Audio returned no voices');
         return null;
       }
     } else {
