@@ -31,21 +31,37 @@ vi.mock('@/store/themeStore', () => ({
 vi.mock('@/store/sidebarStore', () => ({
   useSidebarStore: () => ({ isSideBarVisible: false, getIsSideBarVisible: () => false }),
 }));
-vi.mock('@/store/readerStore', () => ({
-  useReaderStore: () => ({
+// HeaderBar subscribes with selectors (SNAPPINESS §2.5), so the mock store
+// must apply the selector when one is passed and hand back the whole state
+// otherwise.
+vi.mock('@/store/readerStore', () => {
+  const state = () => ({
     bookKeys: ['book-1'],
     hoveredBookKey: 'book-1',
+    viewStates: {
+      'book-1': {
+        viewSettings: { enableAnnotationQuickActions: false, annotationQuickAction: null },
+      },
+    },
     getView: () => null,
-    getViewSettings: () => ({ enableAnnotationQuickActions: false }),
+    getViewSettings: () => ({ enableAnnotationQuickActions: false, annotationQuickAction: null }),
     setHoveredBookKey: vi.fn(),
-  }),
-}));
+  });
+  return {
+    useReaderStore: <T,>(selector?: (s: ReturnType<typeof state>) => T) =>
+      selector ? selector(state()) : (state() as unknown as T),
+  };
+});
 let currentBookData: {
   book?: { title: string; metadata?: { series?: string; seriesIndex?: number } };
 } | null = null;
-vi.mock('@/store/bookDataStore', () => ({
-  useBookDataStore: () => ({ getBookData: () => currentBookData, getConfig: () => null }),
-}));
+vi.mock('@/store/bookDataStore', () => {
+  const state = () => ({ getBookData: () => currentBookData, getConfig: () => null });
+  return {
+    useBookDataStore: <T,>(selector?: (s: ReturnType<typeof state>) => T) =>
+      selector ? selector(state()) : (state() as unknown as T),
+  };
+});
 vi.mock('@/store/trafficLightStore', () => ({
   useTrafficLightStore: () => ({
     trafficLightInFullscreen: false,

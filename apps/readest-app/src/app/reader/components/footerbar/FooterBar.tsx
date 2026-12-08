@@ -29,16 +29,29 @@ const FooterBar: React.FC<FooterBarProps> = ({
 }) => {
   const _ = useTranslation();
   const { appService } = useEnv();
-  const { getConfig, setConfig, getBookData } = useBookDataStore();
-  const { hoveredBookKey, setHoveredBookKey, bottomBarTab, setBottomBarTab } = useReaderStore();
-  const { getView, getViewState, getProgress, getViewSettings } = useReaderStore();
+  // Selector subscriptions only (SNAPPINESS §2.5): broad store subscriptions
+  // re-rendered the footer on every narration sentence mark. Everything the
+  // footer renders besides these reads arrives via props (section/pageinfo),
+  // which already refresh it once per relocate.
+  const getConfig = useBookDataStore((s) => s.getConfig);
+  const setConfig = useBookDataStore((s) => s.setConfig);
+  const getBookData = useBookDataStore((s) => s.getBookData);
+  const hoveredBookKey = useReaderStore((s) => s.hoveredBookKey);
+  const setHoveredBookKey = useReaderStore((s) => s.setHoveredBookKey);
+  const bottomBarTab = useReaderStore((s) => s.bottomBarTab);
+  const setBottomBarTab = useReaderStore((s) => s.setBottomBarTab);
+  const getView = useReaderStore((s) => s.getView);
+  const getViewState = useReaderStore((s) => s.getViewState);
+  const getProgress = useReaderStore((s) => s.getProgress);
+  const getViewSettings = useReaderStore((s) => s.getViewSettings);
+  // Rendered (speak-button state, tab routing): subscribe as a primitive so
+  // the per-sentence viewStates churn does not re-render the footer.
+  const ttsEnabled = useReaderStore((s) => s.viewStates[bookKey]?.ttsEnabled ?? false);
   const { isSideBarVisible, isSideBarPinned, setSideBarVisible } = useSidebarStore();
   const { acquireBackKeyInterception, releaseBackKeyInterception } = useDeviceControlStore();
 
   const view = getView(bookKey);
-  const config = getConfig(bookKey);
   const bookData = getBookData(bookKey);
-  const viewState = getViewState(bookKey);
   const progress = getProgress(bookKey);
   const viewSettings = getViewSettings(bookKey);
 
@@ -64,12 +77,25 @@ const FooterBar: React.FC<FooterBarProps> = ({
     return 0;
   }, [progressValid, progressInfo]);
 
+  // Drag preview (mobile panel slider): debounced so a scrub costs at most
+  // ten navigations a second. The desktop scrubber no longer uses this while
+  // dragging — it commits once on release via handleProgressCommit below
+  // (SNAPPINESS §2.10).
   const handleProgressChange = useMemo(
     () =>
       debounce((value: number) => {
         view?.goToFraction(value / 100.0);
       }, 100),
     [view],
+  );
+
+  // Commit-on-release: one navigation for the whole scrub.
+  const handleProgressCommit = useCallback(
+    (value: number) => {
+      handleProgressChange.cancel();
+      view?.goToFraction(value / 100.0);
+    },
+    [view, handleProgressChange],
   );
 
   const handleGoPrevPage = useCallback(() => {
@@ -97,31 +123,35 @@ const FooterBar: React.FC<FooterBarProps> = ({
   }, [view]);
 
   const handleSpeakText = useCallback(async () => {
-    if (!view || !progress || !viewState) return;
+    if (!view || !progress || !getViewState(bookKey)) return;
 
-    const eventType = viewState.ttsEnabled ? 'tts-stop' : 'tts-speak';
+    const eventType = ttsEnabled ? 'tts-stop' : 'tts-speak';
     console.info(
       '[tts] handleSpeakText —',
       eventType,
       'bookKey:',
       bookKey,
       'ttsEnabled:',
-      viewState.ttsEnabled,
+      ttsEnabled,
     );
     eventDispatcher.dispatch(eventType, { bookKey });
-  }, [view, progress, viewState, bookKey]);
+  }, [view, progress, ttsEnabled, getViewState, bookKey]);
 
   const handleSetActionTab = useCallback(
     (tab: string) => {
       setBottomBarTab(bottomBarTab === tab ? '' : tab);
 
       if (tab === 'tts') {
-        if (viewState?.ttsEnabled) {
+        if (ttsEnabled) {
           setHoveredBookKey('');
         }
         handleSpeakText();
       } else if (tab === 'toc') {
         setHoveredBookKey('');
+        // Read the config fresh at click time — with selector subscriptions
+        // the render-scope read can be a page-turn old, and this spread
+        // rewrites the whole viewSettings record.
+        const config = getConfig(bookKey);
         if (config?.viewSettings) {
           setConfig(bookKey, { viewSettings: { ...config.viewSettings, sideBarTab: 'toc' } });
         }
@@ -129,6 +159,7 @@ const FooterBar: React.FC<FooterBarProps> = ({
       } else if (tab === 'note') {
         setHoveredBookKey('');
         setSideBarVisible(true);
+        const config = getConfig(bookKey);
         if (config?.viewSettings) {
           setConfig(bookKey, {
             viewSettings: { ...config.viewSettings, sideBarTab: 'annotations' },
@@ -137,10 +168,10 @@ const FooterBar: React.FC<FooterBarProps> = ({
       }
     },
     [
-      config,
       bookKey,
       bottomBarTab,
-      viewState?.ttsEnabled,
+      ttsEnabled,
+      getConfig,
       setConfig,
       setBottomBarTab,
       setSideBarVisible,
@@ -158,6 +189,7 @@ const FooterBar: React.FC<FooterBarProps> = ({
       onGoBack: handleGoBack,
       onGoForward: handleGoForward,
       onProgressChange: handleProgressChange,
+      onProgressCommit: handleProgressCommit,
     }),
     [
       handleGoPrevPage,
@@ -167,6 +199,7 @@ const FooterBar: React.FC<FooterBarProps> = ({
       handleGoBack,
       handleGoForward,
       handleProgressChange,
+      handleProgressCommit,
     ],
   );
 

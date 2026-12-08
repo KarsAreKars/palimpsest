@@ -24,8 +24,8 @@ interface AnnotationNoteItemProps {
 }
 
 const cardClassName = clsx(
-  'popup-container rounded-[2px]',
-  'not-eink:shadow-lg bg-paperlight theme-dark:bg-paper',
+  'popup-container chrome-lift rounded-[2px]',
+  'bg-paperlight theme-dark:bg-paper',
 );
 
 const AnnotationNoteItem: React.FC<AnnotationNoteItemProps> = ({

@@ -58,6 +58,14 @@
   outline: 2px solid var(--stamp);
   outline-offset: 2px;
 }
+/* press feedback (SNAPPINESS §2.4): instant stamp wash, 0ms in-transition;
+   the release rides the 120ms ease on the base rule. Color only. */
+.narration-chip:active {
+  color: var(--stamp);
+  border-color: var(--stamp);
+  background: color-mix(in srgb, var(--stamp) 12%, transparent);
+  transition-duration: 0ms;
+}
 
 /* transport buttons: the stamp-btn recipe at icon size, sharp corners */
 .narration-btn {
@@ -91,6 +99,14 @@
   background: transparent;
   cursor: not-allowed;
 }
+/* press feedback (SNAPPINESS §2.4): the stamp fill deepens instantly —
+   depth, not transform. After the hover rule so it wins mid-press. */
+.narration-btn:active:not(:disabled) {
+  background: color-mix(in srgb, var(--stamp) 82%, var(--ink));
+  border-color: color-mix(in srgb, var(--stamp) 82%, var(--ink));
+  color: var(--paper-light);
+  transition-duration: 0ms;
+}
 /* the primary action: inked, not stamped — the one allowed fill */
 .narration-btn--ink {
   background: var(--ink);
@@ -101,4 +117,10 @@
   background: var(--stamp);
   border-color: var(--stamp);
   color: var(--paper-light);
+}
+.narration-btn--ink:active:not(:disabled) {
+  background: color-mix(in srgb, var(--stamp) 82%, var(--ink));
+  border-color: color-mix(in srgb, var(--stamp) 82%, var(--ink));
+  color: var(--paper-light);
+  transition-duration: 0ms;
 }

@@ -65,6 +65,14 @@
   outline: 2px solid var(--stamp);
   outline-offset: 2px;
 }
+/* press feedback (SNAPPINESS §2.4): every click acknowledges within one
+   frame. Color/depth only — no transform — and the press lands instantly
+   (0ms in-transition); the release rides the 120ms ease on the base rule. */
+.chrome-btn:active,
+.chrome-ghost:active {
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+  transition-duration: 0ms;
+}
 /* header chrome: uniform 16px icons — the togglers pass responsive sizes
    (18px+) while chrome-ghost pins 16px, so the quill sat larger and lower
    than its neighbours. Presentation attributes lose to CSS, one rule
@@ -169,6 +177,14 @@
 .header-bar .chrome-btn:hover {
   color: var(--stamp);
   background: color-mix(in srgb, var(--stamp) 10%, transparent);
+}
+/* header press: the stamp tint deepens one step past the hover. Must sit
+   after the hover rule — both match while pressing, source order decides. */
+.header-bar .chrome-btn:active,
+.header-bar .chrome-ghost:active {
+  color: var(--stamp);
+  background: color-mix(in srgb, var(--stamp) 20%, transparent);
+  transition-duration: 0ms;
 }
 
 /* ---------- page slider (was daisyUI range): ink hairline track,

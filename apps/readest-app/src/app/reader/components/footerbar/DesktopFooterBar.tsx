@@ -56,9 +56,14 @@ const DesktopFooterBar: React.FC<FooterBarChildProps> = ({
   onSpeakText,
 }) => {
   const _ = useTranslation();
-  const { hoveredBookKey, getView, getViewState, getViewSettings } = useReaderStore();
+  // Selector subscriptions only (SNAPPINESS §2.5) — see FooterBar.
+  const hoveredBookKey = useReaderStore((s) => s.hoveredBookKey);
+  const getView = useReaderStore((s) => s.getView);
+  const getViewSettings = useReaderStore((s) => s.getViewSettings);
+  // Rendered (headphone tint) — primitive select, immune to the per-sentence
+  // viewStates churn during narration.
+  const ttsEnabled = useReaderStore((s) => s.viewStates[bookKey]?.ttsEnabled ?? false);
   const view = getView(bookKey);
-  const viewState = getViewState(bookKey);
   const viewSettings = getViewSettings(bookKey);
 
   const [progressValue, setProgressValue] = React.useState(
@@ -66,6 +71,11 @@ const DesktopFooterBar: React.FC<FooterBarChildProps> = ({
   );
 
   const rangeInputRef = useRef<HTMLInputElement>(null);
+  // True between pointerdown and pointerup on the scrubber (SNAPPINESS
+  // §2.10): while scrubbing, moves update the thumb only; one navigation
+  // fires on release. Keyboard changes never set this flag, so arrow keys
+  // keep their discrete debounced navigation.
+  const scrubbingRef = useRef(false);
 
   useEffect(() => {
     if (hoveredBookKey !== bookKey) {
@@ -85,7 +95,21 @@ const DesktopFooterBar: React.FC<FooterBarChildProps> = ({
   const handleProgressChange = useCallback(
     (value: number) => {
       setProgressValue(value);
-      navigationHandlers.onProgressChange(value);
+      // Pointer scrub: thumb/label only — the book navigates once, on
+      // release. Keyboard and programmatic changes keep the debounced
+      // preview navigation they always had.
+      if (!scrubbingRef.current) {
+        navigationHandlers.onProgressChange(value);
+      }
+    },
+    [navigationHandlers],
+  );
+
+  const handleProgressCommit = useCallback(
+    (value: number) => {
+      scrubbingRef.current = false;
+      setProgressValue(value);
+      navigationHandlers.onProgressCommit(value);
     },
     [navigationHandlers],
   );
@@ -178,11 +202,24 @@ const DesktopFooterBar: React.FC<FooterBarChildProps> = ({
         max={100}
         aria-label={_('Jump to Location')}
         value={progressValue}
+        onPointerDown={() => {
+          scrubbingRef.current = true;
+        }}
+        onPointerUp={(e) => {
+          if (!scrubbingRef.current) return;
+          handleProgressCommit(parseInt(e.currentTarget.value, 10));
+        }}
+        onPointerCancel={(e) => {
+          // A cancelled drag still lands where the thumb sits — leaving the
+          // thumb ahead of the book would desync the always-on progress rule.
+          if (!scrubbingRef.current) return;
+          handleProgressCommit(parseInt(e.currentTarget.value, 10));
+        }}
         onChange={(e) => handleProgressChange(parseInt(e.target.value, 10))}
       />
       <NarrationControls bookKey={bookKey} />
       <NavButton
-        icon={<FaHeadphones className={viewState?.ttsEnabled ? 'text-stamp' : ''} />}
+        icon={<FaHeadphones className={ttsEnabled ? 'text-stamp' : ''} />}
         onClick={onSpeakText!}
         label={_('Speak')}
       />

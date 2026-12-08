@@ -17,7 +17,10 @@ export interface NavigationHandlers {
   onNextSection: () => void;
   onGoBack: () => void;
   onGoForward: () => void;
+  /** Debounced drag preview (mobile panel slider). */
   onProgressChange: (value: number) => void;
+  /** Single immediate navigation on scrub release (SNAPPINESS §2.10). */
+  onProgressCommit: (value: number) => void;
 }
 
 export interface FooterBarChildProps {

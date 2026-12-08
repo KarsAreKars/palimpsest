@@ -109,6 +109,15 @@ const Notebook: React.FC = ({}) => {
   // Width drag (M1): pointer events + pointer capture on the left-edge
   // handle; the panel is anchored right, so dragging LEFT widens it.
   // Fraction lives in notebookStore (clamped 0.15–0.85); dblclick resets.
+  //
+  // SNAPPINESS §2.9: no store write per pointermove. Pinned, the panel is
+  // `position: relative`, so every width write relayouts the book —
+  // fixed-layout re-renders the PDF spread on every ResizeObserver callback,
+  // i.e. at pointer rate. During the drag only a 1px ink "intended edge"
+  // tracks the pointer (plus an imperative style.width when unpinned — the
+  // absolute overlay never reflows the book); the store commit, and with it
+  // the one book relayout, happens on release. Keyboard resize
+  // (handleWidthKeyDown) already commits discretely and is unchanged.
   const handleWidthDragStart = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (isMobile) return;
@@ -117,15 +126,37 @@ const Notebook: React.FC = ({}) => {
       handle.setPointerCapture(e.pointerId);
       const startX = e.clientX;
       const startFrac = useNotebookStore.getState().notebookWidthFrac;
-      const onMove = (ev: PointerEvent) => {
-        setNotebookWidthFrac(startFrac + (startX - ev.clientX) / window.innerWidth);
+      const clampFrac = (f: number) =>
+        Math.min(MAX_NOTEBOOK_WIDTH, Math.max(MIN_NOTEBOOK_WIDTH, f));
+      const edge = document.createElement('div');
+      edge.setAttribute('data-notebook-width-edge', '');
+      edge.style.cssText =
+        'position:fixed;top:0;bottom:0;width:1px;background:var(--ink);opacity:0.55;' +
+        'pointer-events:none;z-index:60;';
+      document.body.appendChild(edge);
+      let latestFrac = startFrac;
+      const paint = () => {
+        edge.style.left = `${window.innerWidth - latestFrac * window.innerWidth - 1}px`;
+        if (!isNotebookPinned && notebookRef.current) {
+          notebookRef.current.style.width = `${Math.round(latestFrac * 10000) / 100}%`;
+        }
       };
-      const onDone = () => handle.removeEventListener('pointermove', onMove);
+      paint();
+      const onMove = (ev: PointerEvent) => {
+        latestFrac = clampFrac(startFrac + (startX - ev.clientX) / window.innerWidth);
+        paint();
+      };
+      const onDone = () => {
+        handle.removeEventListener('pointermove', onMove);
+        edge.remove();
+        // One commit → one book relayout, on release.
+        setNotebookWidthFrac(latestFrac);
+      };
       handle.addEventListener('pointermove', onMove);
       handle.addEventListener('pointerup', onDone, { once: true });
       handle.addEventListener('pointercancel', onDone, { once: true });
     },
-    [isMobile, setNotebookWidthFrac],
+    [isMobile, isNotebookPinned, notebookRef, setNotebookWidthFrac],
   );
 
   const handleWidthKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -243,7 +274,7 @@ const Notebook: React.FC = ({}) => {
           'full-height font-sans text-base font-normal transition-[padding-top] duration-300 sm:text-sm',
           'border-s border-[rgba(38,34,27,0.14)]',
           appService?.hasRoundedWindow && 'rounded-window-top-right rounded-window-bottom-right',
-          isNotebookPinned ? 'z-20' : 'z-[45] shadow-2xl',
+          isNotebookPinned ? 'z-20' : 'z-[45] chrome-lift',
           !isNotebookPinned && viewSettings?.isEink && 'eink:border-ink',
         )}
         role='group'

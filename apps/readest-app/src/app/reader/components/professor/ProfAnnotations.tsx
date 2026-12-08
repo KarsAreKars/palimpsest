@@ -89,7 +89,8 @@ interface Rect {
   x: number;
   y: number;
   w: number;
-  h: number;  cx: number;
+  h: number;
+  cx: number;
   cy: number;
 }
 
@@ -374,7 +375,7 @@ const drawOne = (
         'padding:6px 11px;border-radius:2px;font-size:14px;line-height:1.5;' +
         'border:1px solid color-mix(in srgb, var(--stamp) 55%, transparent);' +
         'box-shadow:var(--lift-shadow);' +
-        'font-family:Newsreader, Georgia, serif;';;
+        'font-family:Newsreader, Georgia, serif;';
       if (mathml) {
         div.innerHTML = mathml;
       } else {
@@ -414,7 +415,18 @@ const ProfAnnotations: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const getBookData = useBookDataStore((s) => s.getBookData);
   const patchedRef = useRef(new WeakSet<OverlayerLike>());
   const redrawRef = useRef<() => void>(() => {});
-  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Idle-scheduled re-anchor after relocate (SNAPPINESS §2.8): a queued page
+  // turn preempts it, and a newer relocate cancels the stale schedule.
+  const idleRedrawRef = useRef<{ kind: 'idle' | 'timeout'; id: number } | null>(null);
+  // Per-manifest blocks map and per-doc page geometry (SNAPPINESS §2.8): the
+  // DOM-anchor scan (querySelectorAll('.textLayer span') + a
+  // getBoundingClientRect per span) is a forced-layout burst; it only needs
+  // to re-run when the annotation set changes or the page re-renders (zoom /
+  // text-layer rebuild), not on every settle that changes neither.
+  const blocksCacheRef = useRef<{ manifest: HpubManifest; blocks: Map<string, HpubBlock> } | null>(
+    null,
+  );
+  const geometryCacheRef = useRef(new WeakMap<Document, { set: object; g: PageGeometry }>());
   // The pen must not depend on a live narration session: load the manifest
   // straight from the book directory when the controller hasn't built one.
   const manifestRef = useRef<HpubManifest | null>(null);
@@ -454,7 +466,7 @@ const ProfAnnotations: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   }, [getView, bookKey]);
 
   const drawInto = useCallback(
-    (index: number) => {
+    (index: number, opts?: { forceGeometry?: boolean }) => {
       const all = sections();
       const hit = all.find((c) => c.index === index && c.doc && c.overlayer?.element);
       if (!hit?.overlayer || !hit.doc) return false;
@@ -481,10 +493,23 @@ const ProfAnnotations: React.FC<{ bookKey: string }> = ({ bookKey }) => {
         ensureManifest();
         return true;
       }
-      const blocks = new Map(
-        (manifest.alignment ?? []).flatMap((al) => al.blocks ?? []).map((b) => [b.id, b]),
-      );
-      const g = buildPageGeometry(hit.doc, svg, blocks);
+      let blocks: Map<string, HpubBlock>;
+      if (blocksCacheRef.current?.manifest === manifest) {
+        blocks = blocksCacheRef.current.blocks;
+      } else {
+        blocks = new Map(
+          (manifest.alignment ?? []).flatMap((al) => al.blocks ?? []).map((b) => [b.id, b]),
+        );
+        blocksCacheRef.current = { manifest, blocks };
+      }
+      const cachedGeometry = geometryCacheRef.current.get(hit.doc);
+      let g: PageGeometry;
+      if (!opts?.forceGeometry && cachedGeometry && cachedGeometry.set === set) {
+        g = cachedGeometry.g;
+      } else {
+        g = buildPageGeometry(hit.doc, svg, blocks);
+        geometryCacheRef.current.set(hit.doc, { set, g });
+      }
       const sb = svg.getBoundingClientRect();
       // Caption baseline: the bottom of the page SHEET (canvas), not the
       // wrapper — the iframe centers the sheet with margins, and a caption
@@ -514,7 +539,9 @@ const ProfAnnotations: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       const orig = overlayer.redraw.bind(overlayer);
       overlayer.redraw = () => {
         orig();
-        drawInto(index);
+        // foliate redraws the overlayer on zoom/relayout — span rects moved,
+        // so the cached page geometry is stale by definition.
+        drawInto(index, { forceGeometry: true });
       };
     },
     [sections, drawInto],
@@ -534,6 +561,41 @@ const ProfAnnotations: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     }
   }, [sections, ensurePatched, drawInto]);
 
+  // ensureManifest's load-completion callback re-enters through this ref.
+  useEffect(() => {
+    redrawRef.current = redrawAll;
+  }, [redrawAll]);
+
+  const cancelIdleRedraw = useCallback(() => {
+    const pending = idleRedrawRef.current;
+    if (!pending) return;
+    if (pending.kind === 'idle' && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(pending.id);
+    } else if (pending.kind === 'timeout') {
+      clearTimeout(pending.id);
+    }
+    idleRedrawRef.current = null;
+  }, []);
+
+  /** Re-anchor on the next idle slice; the newest schedule wins. */
+  const scheduleIdleRedraw = useCallback(() => {
+    cancelIdleRedraw();
+    const run = () => {
+      idleRedrawRef.current = null;
+      redrawRef.current();
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      // timeout so a saturated main thread can't starve the re-anchor —
+      // stale ink must not outlive the page it points at by seconds.
+      idleRedrawRef.current = {
+        kind: 'idle',
+        id: window.requestIdleCallback(run, { timeout: 200 }),
+      };
+    } else {
+      idleRedrawRef.current = { kind: 'timeout', id: window.setTimeout(run, 0) };
+    }
+  }, [cancelIdleRedraw]);
+
   // React to new annotation sets and to foliate (re)rendering sections.
   useEffect(() => {
     ensureManifest();
@@ -550,15 +612,13 @@ const ProfAnnotations: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     };
 
     const onRelocate = () => {
-      // Contrast settling (A5): ink ghosts while the page moves and snaps
-      // back 250ms after motion stops — the eye anchors on the content,
-      // not on floating marks. redrawAll re-applies pending/full opacity.
-      for (const c of sections()) {
-        const svg = c.overlayer?.element;
-        if (svg?.querySelector(`[${MARK_ATTR}]`)) svg.style.opacity = '0.2';
-      }
-      if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
-      settleTimerRef.current = setTimeout(() => redrawAll(), 250);
+      // SNAPPINESS §2.8: the old behavior dimmed every mark to opacity 0.2
+      // on relocate and snapped back 250ms later — a visible flicker on
+      // every turn, followed by a forced-layout burst exactly when the
+      // reader may tap the next turn. Marginalia now sit still like print
+      // (the 220ms opacity transition in drawInto still covers the
+      // pending→final snap), and the re-anchor runs on an idle slice.
+      scheduleIdleRedraw();
     };
     // NB: 'create-overlayer' is dispatched on the RENDERER and the view does
     // NOT re-dispatch it — listen on view.renderer directly. After a
@@ -572,7 +632,9 @@ const ProfAnnotations: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       if (typeof index === 'number') {
         nlog(`[PROF-TRACE] create-overlayer section ${(index ?? 0) + 1}`);
         ensurePatched(index);
-        drawInto(index);
+        // A fresh overlayer means the text layer was rebuilt (zoom, font
+        // load): cached geometry for this doc is stale.
+        drawInto(index, { forceGeometry: true });
       }
     };
     // FooterBar can mount before the foliate view registers in the store —
@@ -608,9 +670,10 @@ const ProfAnnotations: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     }
     return () => {
       if (timer) clearInterval(timer);
+      cancelIdleRedraw();
       detach?.();
     };
-  }, [bookKey, getView, redrawAll, ensurePatched, drawInto]);
+  }, [bookKey, getView, redrawAll, ensurePatched, drawInto, scheduleIdleRedraw, cancelIdleRedraw]);
 
   return null;
 };

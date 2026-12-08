@@ -426,6 +426,16 @@ describe('services/constants', () => {
   // Book layout
   // ---------------------------------------------------------------------------
   describe('DEFAULT_BOOK_LAYOUT', () => {
+    // docs/review/UI_SNAPPINESS.md §2.1: with double-click detection enabled,
+    // every single-click page turn waits DOUBLE_CLICK_INTERVAL_THRESHOLD_MS
+    // (250ms) for a second click that almost never comes. Desktop now
+    // defaults the gesture off (matching mobile) so tap-to-turn is immediate;
+    // users can explicitly re-enable double-click in the reader settings.
+    it('defaults double-click off so single-tap page turns are immediate', () => {
+      expect(DEFAULT_BOOK_LAYOUT.disableDoubleClick).toBe(true);
+      expect(DEFAULT_MOBILE_VIEW_SETTINGS.disableDoubleClick).toBe(true);
+    });
+
     it('has margin properties as positive numbers', () => {
       expect(DEFAULT_BOOK_LAYOUT.marginTopPx).toBeGreaterThanOrEqual(0);
       expect(DEFAULT_BOOK_LAYOUT.marginBottomPx).toBeGreaterThanOrEqual(0);

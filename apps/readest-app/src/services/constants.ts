@@ -325,7 +325,12 @@ export const DEFAULT_BOOK_LAYOUT: BookLayout = {
   disableSwipe: false,
   fullscreenClickArea: false,
   swapClickArea: false,
-  disableDoubleClick: false,
+  // Double-click disambiguation adds a flat 250ms (DOUBLE_CLICK_INTERVAL_THRESHOLD_MS)
+  // to every desktop tap-to-turn (docs/review/UI_SNAPPINESS.md §2.1), so
+  // single-click page turns fire immediately by default. The double-click
+  // annotation gesture remains available when the user explicitly re-enables
+  // it in the reader settings.
+  disableDoubleClick: true,
   volumeKeysToFlip: false,
   maxColumnCount: 2,
   maxInlineSize: getDefaultMaxInlineSize(),

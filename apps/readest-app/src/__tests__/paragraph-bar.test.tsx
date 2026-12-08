@@ -78,10 +78,12 @@ describe('ParagraphBar', () => {
     const { container } = renderBar();
     const card = getBarRoot(container).firstElementChild as HTMLElement;
 
-    expect(card.className).toContain('not-eink:bg-base-300');
+    expect(card.className).toContain('not-eink:bg-paperlight');
     expect(card.className).toContain('eink-bordered');
-    expect(card.className).toContain('rounded-2xl');
-    expect(card.className).toContain('shadow-lg');
+    expect(card.className).toContain('rounded-[2px]');
+    // The one sanctioned lift recipe (SNAPPINESS §5.2) — never raw shadow-lg.
+    expect(card.className).toContain('chrome-lift');
+    expect(card.className).not.toContain('shadow-lg');
     expect(card.className).toContain('h-14');
     expect(card.className).not.toContain('backdrop-blur');
     expect(card.className).not.toMatch(/not-eink:border\b/);

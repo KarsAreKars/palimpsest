@@ -430,20 +430,18 @@ const DeskCanvas = forwardRef<DeskCanvasHandle, { bookKey: string }>(({ bookKey 
   // ── Drag to move / resize (penecho port P3/P5, owner dogfood): no
   // threshold — the block follows the first pointermove; click-vs-drag is
   // resolved retrospectively (a sub-4px release is a click, not a move).
-  const [drag, setDrag] = useState<{
-    id: string;
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-    origW: number;
-    resize: boolean;
-    dx: number;
-    dy: number;
-    /** snap guides (stage coords) painted while dragging */
-    vGuide?: number;
-    hGuide?: number;
-  } | null>(null);
+  //
+  // UI_SNAPPINESS §2.11: state carries only the drag IDENTITY (set once at
+  // pointer-down, cleared at pointer-up — two renders per drag). The live
+  // visual offset is written IMPERATIVELY onto the dragged node's
+  // transform/width and the guide spans, so a pointermove never re-renders
+  // the sheet. The ledger commit (updateBlock) still happens once, on
+  // pointerup — snapping, collision, and click-vs-drag semantics unchanged.
+  const [drag, setDrag] = useState<{ id: string; resize: boolean } | null>(null);
+  /** Dragged cluster items, keyed by block id, for imperative transforms. */
+  const itemRefs = useRef(new Map<string, HTMLDivElement>());
+  const guideVRef = useRef<HTMLSpanElement | null>(null);
+  const guideHRef = useRef<HTMLSpanElement | null>(null);
 
   // Snap targets: every other block's laid-out rect (stage coords). The
   // dragged block pulls toward their edges/centres (tldraw port).
@@ -474,18 +472,13 @@ const DeskCanvas = forwardRef<DeskCanvasHandle, { bookKey: string }>(({ bookKey 
       if ((e.target as HTMLElement).closest('button, a, input, textarea, select, math-field'))
         return;
       e.preventDefault();
-      const start = {
-        id: blockId,
-        startX: e.clientX,
-        startY: e.clientY,
-        origX: slot.x,
-        origY: slot.y,
-        origW: slot.width,
-        resize,
-        dx: 0,
-        dy: 0,
-      };
-      setDrag(start);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origX = slot.x;
+      const origY = slot.y;
+      const origW = slot.width;
+      setDrag({ id: blockId, resize });
+      const el = itemRefs.current.get(blockId) ?? null;
       const dragH = estimateHeight(
         (useWorkbenchChatStore.getState().blocks[bookKey] ?? []).find((b) => b.id === blockId)!,
       );
@@ -493,68 +486,68 @@ const DeskCanvas = forwardRef<DeskCanvasHandle, { bookKey: string }>(({ bookKey 
       // — compute once at drag start, never per pointermove.
       const targets = snapTargets(blockId);
       const onMove = (ev: PointerEvent) => {
-        setDrag((d) => {
-          if (!d) return d;
-          const raw = { ...d, dx: ev.clientX - d.startX, dy: ev.clientY - d.startY };
-          if (d.resize) return raw;
-          const snapped = snapDrag(
-            {
-              x: Math.max(0, d.origX + raw.dx),
-              y: Math.max(0, d.origY + raw.dy),
-              w: d.origW,
-              h: dragH,
-            },
-            targets,
-          );
-          return {
-            ...raw,
-            dx: snapped.x - d.origX,
-            dy: snapped.y - d.origY,
-            ...(snapped.vGuide !== undefined ? { vGuide: snapped.vGuide } : {}),
-            ...(snapped.hGuide !== undefined ? { hGuide: snapped.hGuide } : {}),
-          };
-        });
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (resize) {
+          if (el) el.style.width = `${Math.max(240, origW + dx)}px`;
+          return;
+        }
+        const snapped = snapDrag(
+          {
+            x: Math.max(0, origX + dx),
+            y: Math.max(0, origY + dy),
+            w: origW,
+            h: dragH,
+          },
+          targets,
+        );
+        if (el) el.style.transform = `translate(${snapped.x - origX}px, ${snapped.y - origY}px)`;
+        // Guides keep the previous state-carry semantics: once a snapped
+        // line shows it stays at its last position until the drag ends.
+        if (snapped.vGuide !== undefined && guideVRef.current) {
+          guideVRef.current.style.display = 'block';
+          guideVRef.current.style.left = `${snapped.vGuide}px`;
+        }
+        if (snapped.hGuide !== undefined && guideHRef.current) {
+          guideHRef.current.style.display = 'block';
+          guideHRef.current.style.top = `${snapped.hGuide}px`;
+        }
+      };
+      /** Drop the imperative offset — pointerup is a discrete event, so
+       *  React flushes the commit before the next paint and the block
+       *  never shows at the stale position. */
+      const resetVisual = () => {
+        if (el) {
+          el.style.transform = '';
+          el.style.width = '';
+        }
+        if (guideVRef.current) guideVRef.current.style.display = 'none';
+        if (guideHRef.current) guideHRef.current.style.display = 'none';
       };
       const onUp = (ev: PointerEvent) => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
-        setDrag((d) => {
-          if (d && Math.abs(ev.clientX - d.startX) + Math.abs(ev.clientY - d.startY) > 4) {
-            const dx = ev.clientX - d.startX;
-            const dy = ev.clientY - d.startY;
-            updateBlock(
-              bookKey,
-              d.id,
-              d.resize
-                ? { width: Math.max(240, Math.round(d.origW + dx)) }
-                : {
-                    x: Math.max(0, Math.round(d.origX + dx)),
-                    y: Math.max(0, Math.round(d.origY + dy)),
-                  },
-            );
-          }
-          return null;
-        });
+        if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 4) {
+          const dx = ev.clientX - startX;
+          const dy = ev.clientY - startY;
+          updateBlock(
+            bookKey,
+            blockId,
+            resize
+              ? { width: Math.max(240, Math.round(origW + dx)) }
+              : {
+                  x: Math.max(0, Math.round(origX + dx)),
+                  y: Math.max(0, Math.round(origY + dy)),
+                },
+          );
+        }
+        setDrag(null);
+        resetVisual();
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     },
     [bookKey, updateBlock, snapTargets],
-  );
-
-  /** Live slot during a drag: the block follows the pointer before commit. */
-  const liveSlot = useCallback(
-    (id: string, slot: { x: number; y: number; width: number }) => {
-      if (!drag || drag.id !== id) return slot;
-      return drag.resize
-        ? { x: slot.x, y: slot.y, width: Math.max(240, drag.origW + drag.dx) }
-        : {
-            x: Math.max(0, drag.origX + drag.dx),
-            y: Math.max(0, drag.origY + drag.dy),
-            width: slot.width,
-          };
-    },
-    [drag],
   );
 
   // ── The composer: clamp, dismiss, commit ──────────────────────────────
@@ -726,17 +719,20 @@ const DeskCanvas = forwardRef<DeskCanvasHandle, { bookKey: string }>(({ bookKey 
             {blocks.map((b, i) => {
               const slot = sheetLayout.placements.get(b.id);
               if (!slot) return null;
-              const live = liveSlot(b.id, slot);
               const mode: 'move' | 'resize' | null =
                 drag?.id === b.id ? (drag.resize ? 'resize' : 'move') : null;
               return (
                 <div
                   key={b.id}
+                  ref={(el) => {
+                    if (el) itemRefs.current.set(b.id, el);
+                    else itemRefs.current.delete(b.id);
+                  }}
                   className={`desk-cluster-item${mode ? ' desk-cluster-dragging' : ''}${selectedId === b.id ? ' desk-cluster-selected' : ''}`}
                   style={{
-                    left: live.x,
-                    top: live.y,
-                    width: live.width,
+                    left: slot.x,
+                    top: slot.y,
+                    width: slot.width,
                     ...(b.style?.color ? { color: `var(--${b.style.color})` } : {}),
                     ...(b.style?.size
                       ? {
@@ -801,21 +797,21 @@ const DeskCanvas = forwardRef<DeskCanvasHandle, { bookKey: string }>(({ bookKey 
               </div>
             )}
             {/* Alignment guides while dragging (tldraw port) — the stamp
-                hairlines at the snapped edge/centre. */}
-            {drag?.vGuide !== undefined && (
-              <span
-                className='desk-align-guide desk-align-guide-v'
-                style={{ left: drag.vGuide }}
-                aria-hidden='true'
-              />
-            )}
-            {drag?.hGuide !== undefined && (
-              <span
-                className='desk-align-guide desk-align-guide-h'
-                style={{ top: drag.hGuide }}
-                aria-hidden='true'
-              />
-            )}
+                hairlines at the snapped edge/centre. Always mounted, shown
+                and positioned imperatively during the drag (§2.11) so a
+                pointermove never re-renders the sheet. */}
+            <span
+              ref={guideVRef}
+              className='desk-align-guide desk-align-guide-v'
+              style={{ display: 'none' }}
+              aria-hidden='true'
+            />
+            <span
+              ref={guideHRef}
+              className='desk-align-guide desk-align-guide-h'
+              style={{ display: 'none' }}
+              aria-hidden='true'
+            />
           </div>
         ) : (
           <>

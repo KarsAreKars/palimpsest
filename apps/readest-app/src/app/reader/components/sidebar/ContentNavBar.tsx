@@ -76,7 +76,7 @@ const ContentNavBar: React.FC<ContentNavBarProps> = ({
             onClick={onPrevious}
             disabled={!hasPrevious}
             className={clsx(
-              'flex h-10 w-10 items-center justify-center rounded-full shadow-lg transition-all disabled:opacity-40',
+              'chrome-lift flex h-10 w-10 items-center justify-center rounded-[2px] transition-colors disabled:opacity-40',
               'bg-paperlight hover:bg-paperlight hover:disabled:bg-paperlight',
             )}
           >
@@ -87,7 +87,7 @@ const ContentNavBar: React.FC<ContentNavBarProps> = ({
           </button>
 
           {/* Info bar */}
-          <div className='bg-paper relative flex flex-1 items-center justify-between overflow-hidden rounded-[2px] px-2 py-1 shadow-lg sm:gap-6'>
+          <div className='bg-paper chrome-lift relative flex flex-1 items-center justify-between overflow-hidden rounded-[2px] px-2 py-1 sm:gap-6'>
             {progress !== undefined && progress < 1 && (
               <div
                 className='bg-paperlight absolute inset-y-0 left-0 transition-all duration-300'
@@ -129,7 +129,7 @@ const ContentNavBar: React.FC<ContentNavBarProps> = ({
             onClick={onNext}
             disabled={!hasNext}
             className={clsx(
-              'flex h-10 w-10 items-center justify-center rounded-full shadow-lg transition-all',
+              'chrome-lift flex h-10 w-10 items-center justify-center rounded-[2px] transition-colors',
               'bg-paperlight hover:bg-paperlight hover:disabled:bg-paperlight',
             )}
           >

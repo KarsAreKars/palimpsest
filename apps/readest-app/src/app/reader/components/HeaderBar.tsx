@@ -64,11 +64,28 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
   const headerRef = useRef<HTMLDivElement>(null);
   const { isTrafficLightVisible } = useTrafficLight(headerRef);
   const { trafficLightInFullscreen, setTrafficLightVisibility } = useTrafficLightStore();
-  const { bookKeys, hoveredBookKey } = useReaderStore();
+  // Selector subscriptions only (SNAPPINESS §2.5): a broad useReaderStore()
+  // re-rendered the whole header on every narration sentence mark (each mark
+  // replaces the viewStates record). Select just what this bar renders.
+  const bookKeys = useReaderStore((s) => s.bookKeys);
+  const hoveredBookKey = useReaderStore((s) => s.hoveredBookKey);
+  const getView = useReaderStore((s) => s.getView);
+  const getViewSettings = useReaderStore((s) => s.getViewSettings);
+  const setHoveredBookKey = useReaderStore((s) => s.setHoveredBookKey);
+  // The quick-action fields are rendered, so subscribe to them as primitives:
+  // per-book settings writes mutate the viewSettings object in place, so
+  // selecting the object itself would miss them, while the per-sentence
+  // ttsLocation writes leave these primitives untouched (no re-render).
+  const enableAnnotationQuickActions = useReaderStore(
+    (s) => s.viewStates[bookKey]?.viewSettings?.enableAnnotationQuickActions,
+  );
+  const annotationQuickAction = useReaderStore(
+    (s) => s.viewStates[bookKey]?.viewSettings?.annotationQuickAction,
+  );
   const { isDarkMode, systemUIVisible, statusBarHeight } = useThemeStore();
   const { isSideBarVisible, getIsSideBarVisible } = useSidebarStore();
-  const { getView, getViewSettings, setHoveredBookKey } = useReaderStore();
-  const { getBookData, getConfig } = useBookDataStore();
+  const getBookData = useBookDataStore((s) => s.getBookData);
+  const getConfig = useBookDataStore((s) => s.getConfig);
   const viewSettings = getViewSettings(bookKey);
   const bookData = getBookData(bookKey);
   const bookConfig = getConfig(bookKey);
@@ -84,12 +101,9 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
   const docs = view?.renderer.getContents() ?? [];
   const pointerInDoc = docs.some(({ doc }) => doc?.body?.style.cursor === 'pointer');
 
-  const enableAnnotationQuickActions = viewSettings?.enableAnnotationQuickActions;
   const annotationQuickActionButton =
-    annotationToolQuickActions.find(
-      (button) => button.type === viewSettings?.annotationQuickAction,
-    ) || annotationToolQuickActions[0]!;
-  const annotationQuickAction = viewSettings?.annotationQuickAction;
+    annotationToolQuickActions.find((button) => button.type === annotationQuickAction) ||
+    annotationToolQuickActions[0]!;
   const AnnotationToolQuickActionIcon = annotationQuickActionButton.Icon;
   const highlightStyle = settings.globalReadSettings.highlightStyle;
   const highlightColor = settings.globalReadSettings.highlightStyles[highlightStyle];
@@ -265,7 +279,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
               menuClassName='!relative'
               buttonClassName={clsx(
                 'chrome-ghost chrome-btn-icon h-8 min-h-8 w-8',
-                viewSettings?.annotationQuickAction && 'bg-paperlight/50',
+                annotationQuickAction && 'bg-paperlight/50',
               )}
               toggleButton={
                 annotationQuickAction === 'highlight' || annotationQuickAction === null ? (
@@ -284,7 +298,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
               onToggle={handleToggleDropdown}
             >
               <QuickActionMenu
-                selectedAction={viewSettings.annotationQuickAction}
+                selectedAction={annotationQuickAction}
                 onActionSelect={handleAnnotationQuickActionSelect}
               />
             </Dropdown>

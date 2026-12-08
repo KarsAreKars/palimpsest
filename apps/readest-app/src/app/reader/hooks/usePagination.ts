@@ -16,11 +16,51 @@ import {
 } from '@/utils/keybinding';
 import { refreshEinkScreen } from '@/utils/bridge';
 import { isTauriAppPlatform } from '@/services/environment';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { tauriGetWindowLogicalPosition } from '@/utils/window';
 import { getReadingRulerMoveDirection } from '../utils/readingRuler';
 import { useTouchInterceptor } from './useTouchInterceptor';
 
 export type ScrollSource = 'touch' | 'mouse';
+
+// The Tauri window origin only changes when the window moves or resizes, so
+// caching it keeps a per-click IPC round-trip (tauriGetWindowLogicalPosition)
+// off the page-turn hot path (docs/review/UI_SNAPPINESS.md §2.7). The cache
+// is invalidated by the window's own moved/resized events, so the first click
+// after a move pays one refresh and every other click is synchronous.
+let cachedTauriWindowOriginX: number | null = null;
+let tauriWindowOriginWatchStarted = false;
+
+const invalidateTauriWindowOrigin = () => {
+  cachedTauriWindowOriginX = null;
+};
+
+const watchTauriWindowOrigin = async () => {
+  try {
+    const currentWindow = getCurrentWindow();
+    await currentWindow.onMoved(invalidateTauriWindowOrigin);
+    await currentWindow.onResized(invalidateTauriWindowOrigin);
+  } catch {
+    // Not running inside a Tauri window (plain browser dev); nothing to watch.
+  }
+};
+
+const getTauriWindowOriginX = async (): Promise<number> => {
+  if (cachedTauriWindowOriginX !== null) return cachedTauriWindowOriginX;
+  if (!tauriWindowOriginWatchStarted) {
+    tauriWindowOriginWatchStarted = true;
+    void watchTauriWindowOrigin();
+  }
+  const windowPosition = (await tauriGetWindowLogicalPosition()) as { x: number; y: number };
+  cachedTauriWindowOriginX = windowPosition.x;
+  return windowPosition.x;
+};
+
+// Test hook: reset the module-level window-origin cache between tests.
+export const resetTauriWindowOriginCache = () => {
+  cachedTauriWindowOriginX = null;
+  tauriWindowOriginWatchStarted = false;
+};
 
 type PaginationSide = 'left' | 'right' | 'up' | 'down';
 type PaginationMode = 'pan' | 'page' | 'section';
@@ -246,11 +286,7 @@ export const usePagination = (
               if (appService?.isMobile) {
                 windowStartX = 0;
               } else {
-                const windowPosition = (await tauriGetWindowLogicalPosition()) as {
-                  x: number;
-                  y: number;
-                };
-                windowStartX = windowPosition.x;
+                windowStartX = await getTauriWindowOriginX();
               }
             } else {
               windowStartX = window.screenX;

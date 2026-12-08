@@ -98,27 +98,15 @@ foliate-fxl {
   overflow: scroll;
 }
 
-@keyframes scaleUpAndDown {
-  0% {
-    transform: scale(1);
-  }
-
-  50% {
-    transform: scale(1.02);
-  }
-
-  100% {
-    transform: scale(1);
-  }
-}
-
-.hover-bar-anim:hover ~ .foliate-viewer {
-  animation: scaleUpAndDown 0.3s ease forwards;
-}
+/* SNAPPINESS §5: the hover-bar-anim whole-page scale pulse (scaleUpAndDown)
+   and the window-button hover:scale-105 were deleted — motion is color, not
+   transform (DESIGN.md §2.5), and scaling the entire viewer is a full-page
+   paint on every header hover. The `hover-bar-anim` class hook remains on
+   the bars as a no-op. */
 
 .window-button {
   @apply inline-flex h-6 w-6 items-center justify-center rounded-full;
-  @apply transform transition duration-200 ease-in-out hover:scale-105;
+  @apply transition-colors duration-200 ease-in-out;
 }
 
 .rounded-window {
@@ -200,8 +188,6 @@ foliate-fxl {
   border-bottom: 13px solid rgba(0, 0, 0, 0.02);
   z-index: 0;
 }
-
-
 
 .dropdown-content.bordercolor-content::before {
   border-bottom: 12px solid theme('colors.base-content');

@@ -93,8 +93,9 @@ const AutoScrollControl: React.FC<AutoScrollControlProps> = ({
 
   const buttonClass = clsx(
     'flex items-center justify-center rounded-full p-1.5',
-    'transition-all duration-200 ease-out',
-    'not-eink:hover:bg-paperlight active:scale-90',
+    'transition-colors duration-200 ease-out',
+    // press feedback is color, not transform (SNAPPINESS §2.4/§5)
+    'not-eink:hover:bg-paperlight not-eink:active:bg-ink/10',
   );
 
   return (
@@ -128,7 +129,7 @@ const AutoScrollControl: React.FC<AutoScrollControlProps> = ({
           'text-ink flex items-center gap-1 rounded-full px-3 py-1.5',
           'not-eink:bg-paperlight eink-bordered',
           'not-eink:border-ink/10 not-eink:border',
-          'shadow-sm backdrop-blur-md',
+          'chrome-lift',
         )}
       >
         <button

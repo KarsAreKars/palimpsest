@@ -106,10 +106,10 @@ const PageNavigationButtons: React.FC<PageNavigationButtonsProps> = ({
         >
           <span
             className={clsx(
-              'flex h-12 w-12 items-center justify-center rounded-full',
-              'bg-paper/90 chrome-lift backdrop-blur-sm',
+              'flex h-12 w-12 items-center justify-center rounded-[2px]',
+              'bg-paper/90 chrome-lift',
               'eink:border eink:border-ink not-eink:group-hover:bg-paperlight',
-              'transition-transform active:scale-95',
+              'transition-colors not-eink:active:bg-ink/10',
             )}
           >
             <RiArrowLeftDoubleLine size={24} />
@@ -127,10 +127,10 @@ const PageNavigationButtons: React.FC<PageNavigationButtonsProps> = ({
         >
           <span
             className={clsx(
-              'flex h-12 w-12 items-center justify-center rounded-full',
-              'bg-paper/90 chrome-lift backdrop-blur-sm',
+              'flex h-12 w-12 items-center justify-center rounded-[2px]',
+              'bg-paper/90 chrome-lift',
               'eink:border eink:border-ink not-eink:group-hover:bg-paperlight',
-              'transition-transform active:scale-95',
+              'transition-colors not-eink:active:bg-ink/10',
             )}
           >
             <IoChevronBack size={24} />
@@ -158,10 +158,10 @@ const PageNavigationButtons: React.FC<PageNavigationButtonsProps> = ({
         >
           <span
             className={clsx(
-              'flex h-12 w-12 items-center justify-center rounded-full',
-              'bg-paper/90 chrome-lift backdrop-blur-sm',
+              'flex h-12 w-12 items-center justify-center rounded-[2px]',
+              'bg-paper/90 chrome-lift',
               'eink:border eink:border-ink not-eink:group-hover:bg-paperlight',
-              'transition-transform active:scale-95',
+              'transition-colors not-eink:active:bg-ink/10',
             )}
           >
             <IoChevronForward size={24} />
@@ -179,10 +179,10 @@ const PageNavigationButtons: React.FC<PageNavigationButtonsProps> = ({
         >
           <span
             className={clsx(
-              'flex h-12 w-12 items-center justify-center rounded-full',
-              'bg-paper/90 chrome-lift backdrop-blur-sm',
+              'flex h-12 w-12 items-center justify-center rounded-[2px]',
+              'bg-paper/90 chrome-lift',
               'eink:border eink:border-ink not-eink:group-hover:bg-paperlight',
-              'transition-transform active:scale-95',
+              'transition-colors not-eink:active:bg-ink/10',
             )}
           >
             <RiArrowRightDoubleLine size={24} />

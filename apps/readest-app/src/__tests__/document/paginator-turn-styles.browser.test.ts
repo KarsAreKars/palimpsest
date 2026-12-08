@@ -561,13 +561,19 @@ describe('Page turn styles (browser)', () => {
     expect(scrubbedAnimations()).toHaveLength(0);
   });
 
+  // A Slide commit needs projectedProgress > 0.5, where the projection is
+  // velocity × SLIDE_RELEASE_PROJECTION_MS (160ms since UI_SNAPPINESS §2.3
+  // shortened the turn motion budget). The 0.9 px/ms flick therefore drags
+  // for 320ms (288px = 36% of the 800px page) so its 18% projection still
+  // commits; the faster flicks commit within the original 240ms sample.
   it.each([
-    { style: 'slide', speed: 0.9, expectedRate: 1.875 },
-    { style: 'slide', speed: 1.5, expectedRate: 2 },
-    { style: 'curl', speed: 1.5, expectedRate: 1.5 },
+    { style: 'slide', speed: 0.9, sampleDuration: 320, expectedRate: 1.875 },
+    { style: 'slide', speed: 1.5, sampleDuration: 240, expectedRate: 2 },
+    { style: 'curl', speed: 1.5, sampleDuration: 240, expectedRate: 1.5 },
   ])('settles a $style release at $expectedRate× for a $speed px/ms flick', async ({
     style,
     speed,
+    sampleDuration,
     expectedRate,
   }) => {
     await setup(ltrBook, style);
@@ -578,7 +584,6 @@ describe('Page turn styles (browser)', () => {
 
     const startX = 700;
     const startTime = 100;
-    const sampleDuration = 240;
     const releaseX = startX - speed * sampleDuration;
     fireTouch('touchstart', startX, 300, startTime);
     fireTouch('touchmove', releaseX, 300, startTime + sampleDuration);
@@ -605,13 +610,13 @@ describe('Page turn styles (browser)', () => {
     }) as EventListener);
 
     fireTouch('touchstart', 700, 300, 100);
-    fireTouch('touchmove', 358, 300, 410);
+    fireTouch('touchmove', 344, 300, 410);
     await vi.waitFor(() => expect(phases).toContain('ready'));
-    fireTouch('touchmove', 358, 300, 510);
-    fireTouch('touchend', 340, 300, 600);
+    fireTouch('touchmove', 344, 300, 510);
+    fireTouch('touchend', 326, 300, 600);
     await vi.waitFor(() => expect(phases.at(-1)).toBe('finished'), { timeout: 2000 });
 
-    // 45% distance + (0.2px/ms * 240ms / 800px) = 51%.
+    // 46.75% distance + (0.2px/ms * 160ms / 800px) = 50.75%.
     expect(paginator.page).toBe(page + 1);
     expect(phases).not.toContain('cancelled');
   });
@@ -625,13 +630,13 @@ describe('Page turn styles (browser)', () => {
     }) as EventListener);
 
     fireTouch('touchstart', 700, 300, 100);
-    fireTouch('touchmove', 242, 300, 410);
+    fireTouch('touchmove', 250, 300, 410);
     await vi.waitFor(() => expect(phases).toContain('ready'));
-    fireTouch('touchmove', 242, 300, 510);
-    fireTouch('touchend', 260, 300, 600);
+    fireTouch('touchmove', 250, 300, 510);
+    fireTouch('touchend', 270, 300, 600);
     await vi.waitFor(() => expect(phases.at(-1)).toBe('finished'), { timeout: 2000 });
 
-    // 55% distance + (-0.2px/ms * 240ms / 800px) = 49%.
+    // 53.75% distance + (-0.22px/ms * 160ms / 800px) ≈ 49.3%.
     expect(paginator.page).toBe(page);
     expect(phases).toContain('cancelled');
   });

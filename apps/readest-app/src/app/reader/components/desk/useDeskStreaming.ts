@@ -108,6 +108,19 @@ export const useDeskStreaming = (
   const retryRef = useRef<(() => void) | null>(null);
   const delayTimersRef = useRef<number[]>([]);
 
+  // ── Token batching (UI_SNAPPINESS §2.12): deltas accumulate in
+  // partialRef SYNCHRONOUSLY (so abort / partial-commit / onDone always see
+  // every token — no loss), but the visible `partial` state flushes at most
+  // once per animation frame. The markdown/KaTeX re-parse therefore runs
+  // per frame, not per token (~5–10× fewer renders on fast streams).
+  const flushRafRef = useRef<number | null>(null);
+  const cancelPartialFlush = useCallback(() => {
+    if (flushRafRef.current !== null) {
+      window.cancelAnimationFrame(flushRafRef.current);
+      flushRafRef.current = null;
+    }
+  }, []);
+
   const clearDelayTimers = useCallback(() => {
     delayTimersRef.current.forEach((t) => window.clearTimeout(t));
     delayTimersRef.current = [];
@@ -120,6 +133,7 @@ export const useDeskStreaming = (
     abortRef.current = ac;
     const gen = ++genRef.current;
     clearDelayTimers();
+    cancelPartialFlush(); // a stale frame must never repaint the old stream
     partialRef.current = '';
     setPartial('');
     setShowPlaceholder(false);
@@ -134,7 +148,7 @@ export const useDeskStreaming = (
       }, THINKING_DELAY_MS),
     );
     return gen;
-  }, [clearDelayTimers]);
+  }, [clearDelayTimers, cancelPartialFlush]);
 
   const streamCallbacks = useCallback(
     (
@@ -144,14 +158,22 @@ export const useDeskStreaming = (
       onToken: (token: string) => {
         if (genRef.current !== gen) return;
         partialRef.current += token;
-        setPartial(partialRef.current);
-        setPhase('streaming');
-        setShowPlaceholder(true);
-        setThinking(false);
+        // Coalesce: one armed frame at a time; the flush reads the ref, so
+        // every token since the last frame lands in a single update (§2.12).
+        if (flushRafRef.current !== null) return;
+        flushRafRef.current = window.requestAnimationFrame(() => {
+          flushRafRef.current = null;
+          if (genRef.current !== gen) return;
+          setPartial(partialRef.current);
+          setPhase('streaming');
+          setShowPlaceholder(true);
+          setThinking(false);
+        });
       },
       onDone: (full: string) => {
         if (genRef.current !== gen) return;
         clearDelayTimers();
+        cancelPartialFlush(); // the final text commits below — drop the frame
         partialRef.current = '';
         setPartial('');
         setShowPlaceholder(false);
@@ -163,6 +185,7 @@ export const useDeskStreaming = (
       onError: (message: string, kind?: WorkbenchErrorKind) => {
         if (genRef.current !== gen) return;
         clearDelayTimers();
+        cancelPartialFlush(); // the committed partial comes from the ref
         // Honest paper: whatever the professor managed to write stays.
         const written = partialRef.current;
         if (written.trim()) {
@@ -182,12 +205,13 @@ export const useDeskStreaming = (
         setError({ kind: resolved, retry: retryRef.current });
       },
     }),
-    [bookKey, appendBlock, clearDelayTimers],
+    [bookKey, appendBlock, clearDelayTimers, cancelPartialFlush],
   );
 
   /** If the student speaks mid-stream, the professor's partial block is
    *  committed as-is (a sitting is honest paper) before the turn changes. */
   const commitPartialIfAny = useCallback(() => {
+    cancelPartialFlush(); // the ref holds every token — the frame is moot
     const written = partialRef.current;
     if (!written.trim()) return;
     appendBlock(
@@ -196,16 +220,17 @@ export const useDeskStreaming = (
     );
     partialRef.current = '';
     setPartial('');
-  }, [bookKey, appendBlock]);
+  }, [bookKey, appendBlock, cancelPartialFlush]);
 
   useEffect(
     () => () => {
       abortRef.current?.abort();
       clearDelayTimers();
+      cancelPartialFlush();
       // A new sitting gesture silences the old voice; so does leaving —
       // the voice stop itself is useDeskVoice's unmount cleanup (audit R5).
     },
-    [clearDelayTimers],
+    [clearDelayTimers, cancelPartialFlush],
   );
 
   // ── Session bootstrap ──────────────────────────────────────────────────

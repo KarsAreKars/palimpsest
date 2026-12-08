@@ -250,7 +250,7 @@ const ParagraphBar: React.FC<ParagraphBarProps> = ({
         <div
           className={clsx(
             'absolute bottom-full left-1/2 mb-2 -translate-x-1/2',
-            'not-eink:bg-paperlight eink-bordered rounded-[2px] shadow-lg',
+            'not-eink:bg-paperlight eink-bordered chrome-lift rounded-[2px]',
             'text-ink flex items-center gap-1 whitespace-nowrap px-4 py-2 text-sm',
           )}
         >
@@ -289,7 +289,7 @@ const ParagraphBar: React.FC<ParagraphBarProps> = ({
           soft shadow, 56px row. No backdrop blur, no hairline border. */}
       <div
         className={clsx(
-          'not-eink:bg-paperlight eink-bordered rounded-[2px] shadow-lg',
+          'not-eink:bg-paperlight eink-bordered chrome-lift rounded-[2px]',
           'text-ink flex h-14 items-center gap-1 px-2',
         )}
       >

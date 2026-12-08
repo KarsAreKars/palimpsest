@@ -154,6 +154,14 @@
   background: var(--stamp);
   color: var(--paper-light);
 }
+/* press feedback (SNAPPINESS §2.4): the stamp deepens instantly on press —
+   depth, not transform; 0ms in-transition, release rides the 120ms ease.
+   After the hover rule so it wins mid-press. */
+.stamp-btn:active:not(:disabled) {
+  background: color-mix(in srgb, var(--stamp) 82%, var(--ink));
+  color: var(--paper-light);
+  transition-duration: 0ms;
+}
 .stamp-btn:disabled,
 .stamp-btn:disabled:hover {
   color: color-mix(in srgb, var(--stamp) 40%, transparent);
@@ -177,6 +185,14 @@
   border: 1px solid var(--ink);
   padding: 7px 14px 6px;
   border-radius: 0;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.ink-btn:active {
+  background: color-mix(in srgb, var(--ink) 82%, var(--stamp));
+  border-color: color-mix(in srgb, var(--ink) 82%, var(--stamp));
+  transition-duration: 0ms;
 }
 
 .paper-field {
@@ -241,13 +257,7 @@
 }
 /* ticket notch: one cut corner, top-right, small */
 .plate-notch {
-  clip-path: polygon(
-    0 0,
-    calc(100% - 12px) 0,
-    100% 12px,
-    100% 100%,
-    0 100%
-  );
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
 }
 .plate-interactive {
   transition:
