@@ -161,6 +161,7 @@ export const useProfessor = ({ bookKey }: { bookKey: string }) => {
       if (detail.silent) opts.silent = detail.silent;
       if (detail.onAnswer) opts.onAnswer = detail.onAnswer;
       if (detail.onError) opts.onError = detail.onError;
+      if (detail.textOnly) opts.textOnly = detail.textOnly;
       void askRef.current(detail.question, opts);
     };
     window.addEventListener(PROF_ASK_EVENT, onAsk);
@@ -317,12 +318,12 @@ export const useProfessor = ({ bookKey }: { bookKey: string }) => {
       const aiSettings = useSettingsStore.getState().settings.aiSettings;
       // A8: give the Prof eyes — rendered images of the visible page(s).
       // Best-effort: capture failure means a text-only answer, not an error.
-      const pageImages = captureVisiblePageImages(view);
+      const pageImages = opts?.textOnly ? [] : captureVisiblePageImages(view);
       // ClickyX-parity: ALSO capture the user's literal window (their
       // highlights/selection/ink as displayed). First image = live window
       // shot; clean page renders follow. Anchors (manifest block ids)
       // remain the only addressing system — images are evidence.
-      const windowShot = await captureWindowScreenshotDataUrl();
+      const windowShot = opts?.textOnly ? null : await captureWindowScreenshotDataUrl();
       const images = [...(windowShot ? [windowShot] : []), ...pageImages.map((i) => i.dataUrl)];
       const imageKb = Math.round(images.reduce((n, u) => n + u.length, 0) / 1024);
       nlog(

@@ -20,10 +20,8 @@ import {
   removeBookNoteOverlays,
   removeEmptyAnnotationPlaceholder,
 } from '../../utils/annotatorUtil';
-import StudyTab from './StudyTab';
+import BookChat from './BookChat';
 import NotebookHeader from './Header';
-import NotebookTabNavigation from './NotebookTabNavigation';
-import type { NotebookTab } from '@/store/notebookStore';
 
 const MIN_NOTEBOOK_WIDTH = 0.15;
 // The workbench (math desk) asked for a wider panel: a derivation beside your
@@ -38,7 +36,7 @@ const Notebook: React.FC = ({}) => {
   const { settings } = useSettingsStore();
   const { updateAppTheme, safeAreaInsets, systemUIVisible, statusBarHeight } = useThemeStore();
   const { sideBarBookKey } = useSidebarStore();
-  const { isNotebookVisible, isNotebookPinned, notebookActiveTab } = useNotebookStore();
+  const { isNotebookVisible, isNotebookPinned } = useNotebookStore();
   const { notebookWidthFrac, setNotebookWidthFrac } = useNotebookStore();
   const { notebookNewAnnotation, setNotebookPin } = useNotebookStore();
   const { getBookData, getConfig, saveConfig, updateBooknotes } = useBookDataStore();
@@ -94,10 +92,9 @@ const Notebook: React.FC = ({}) => {
     setNotebookWidth(settings.globalReadSettings.notebookWidth);
     setNotebookPin(settings.globalReadSettings.isNotebookPinned);
     setNotebookVisible(settings.globalReadSettings.isNotebookPinned);
-    // Settings from older builds may persist notebookActiveTab: 'spine' or
-    // 'notes' (those tabs are gone — owner ruling 2026-11-25); the notebook
-    // now lands on Study, the single Learn surface.
-    setNotebookActiveTab('study');
+    // Older builds persisted several notebook tabs. The notebook is now the
+    // book's side chat only; stale tab state never changes that surface.
+    setNotebookActiveTab('chat');
 
     eventDispatcher.on('navigate', onNavigateEvent);
     return () => {
@@ -177,13 +174,6 @@ const Notebook: React.FC = ({}) => {
     toggleNotebookPin();
     const globalReadSettings = settings.globalReadSettings;
     const newGlobalReadSettings = { ...globalReadSettings, isNotebookPinned: !isNotebookPinned };
-    saveSysSettings(envConfig, 'globalReadSettings', newGlobalReadSettings);
-  };
-
-  const handleTabChange = (tab: NotebookTab) => {
-    setNotebookActiveTab(tab);
-    const globalReadSettings = settings.globalReadSettings;
-    const newGlobalReadSettings = { ...globalReadSettings, notebookActiveTab: tab };
     saveSysSettings(envConfig, 'globalReadSettings', newGlobalReadSettings);
   };
 
@@ -351,17 +341,7 @@ const Notebook: React.FC = ({}) => {
             of session state (objectives, verdict refs, endSession) derives
             from the book, and stale refs would stamp book A's gradings
             into book B's notes.md/learner.json. */}
-        {notebookActiveTab === 'study' ? (
-          <StudyTab key={sideBarBookKey} bookKey={sideBarBookKey} />
-        ) : null}
-        <div
-          className='flex-shrink-0'
-          style={{
-            paddingBottom: `${(safeAreaInsets?.bottom || 0) / 2}px`,
-          }}
-        >
-          <NotebookTabNavigation activeTab={notebookActiveTab} onTabChange={handleTabChange} />
-        </div>
+        <BookChat key={sideBarBookKey} bookKey={sideBarBookKey} />
       </div>
     </>
   ) : null;

@@ -21,12 +21,12 @@ const NotebookTabNavigation: React.FC<NotebookTabNavigationProps> = ({
   // Spine and Notes are gone (owner ruling 2026-11-25): the Learn surfaces
   // (Study — due reviews, the route, practice, the concept graph) are what
   // the notebook is for. One tab, no chooser.
-  const tabs: NotebookTab[] = ['study'];
+  const tabs: NotebookTab[] = ['chat'];
 
   const getTabLabel = (tab: NotebookTab) => {
     switch (tab) {
-      case 'study':
-        return _('Study');
+      case 'chat':
+        return _('Chat');
       default:
         return '';
     }
@@ -34,7 +34,7 @@ const NotebookTabNavigation: React.FC<NotebookTabNavigationProps> = ({
 
   const getTabIcon = (tab: NotebookTab) => {
     switch (tab) {
-      case 'study':
+      case 'chat':
         return <PiGraduationCap className='mx-auto' size={20} />;
       default:
         return null;

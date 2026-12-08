@@ -29,6 +29,8 @@ export interface ProfAskOptions {
   silent?: boolean;
   onAnswer?: (text: string, annotations: ProfessorAnnotation[]) => void;
   onError?: (message: string) => void;
+  /** Text-only retrieval chat: skip page/window image capture entirely. */
+  textOnly?: boolean;
 }
 
 /** Fire a professor question from anywhere; useProfessor owns the loop. */

@@ -42,7 +42,7 @@ let notebookState: Record<string, unknown>;
 const makeNotebookState = (overrides: Record<string, unknown> = {}) => ({
   isNotebookVisible: true,
   isNotebookPinned: true,
-  notebookActiveTab: 'study',
+  notebookActiveTab: 'chat',
   notebookWidthFrac: 0.35,
   notebookNewAnnotation: null,
   notebookNewHighlightId: null,
@@ -72,7 +72,7 @@ vi.mock('@/store/settingsStore', () => {
         notebookWidth: 0.35,
         isNotebookPinned: true,
         isNotebookVisible: true,
-        notebookActiveTab: 'study',
+        notebookActiveTab: 'chat',
       },
     },
   });
