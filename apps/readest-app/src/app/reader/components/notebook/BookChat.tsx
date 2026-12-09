@@ -12,11 +12,11 @@ import type { HpubManifest } from '@/services/narration/script';
 import { PROFESSOR_SYSTEM_PROMPT } from '@/services/professor/prompt';
 import {
   buildBookChatContext,
+  normalizeBookChatMath,
   retrieveBookPassages,
-  segmentBookChatText,
 } from '@/services/professor/bookChat';
 import { askProfessorFromUI } from '@/services/professor/askBridge';
-import { Prose, Tex } from './wbShared';
+import { Prose } from './wbShared';
 import './bookChat.css';
 
 interface ChatMessage {
@@ -29,18 +29,6 @@ interface BookSource {
   md: string;
   manifest: HpubManifest;
 }
-
-const BookChatText: React.FC<{ text: string }> = ({ text }) => (
-  <>
-    {segmentBookChatText(text).map((segment, index) =>
-      segment.kind === 'math' ? (
-        <Tex key={index} latex={segment.text} display={segment.display} />
-      ) : (
-        <Prose key={index} text={segment.text} />
-      ),
-    )}
-  </>
-);
 
 const asText = (value: string | ArrayBuffer): string =>
   typeof value === 'string' ? value : new TextDecoder().decode(value);
@@ -176,7 +164,11 @@ const BookChat: React.FC<{ bookKey: string }> = ({ bookKey }) => {
                     : _('THE BOOK')}
               </span>
               <div className='book-chat-body'>
-                {message.role === 'professor' ? <BookChatText text={message.text} /> : message.text}
+                {message.role === 'professor' ? (
+                  <Prose text={normalizeBookChatMath(message.text)} />
+                ) : (
+                  message.text
+                )}
               </div>
             </div>
           ))

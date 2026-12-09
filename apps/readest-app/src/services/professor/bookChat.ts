@@ -64,12 +64,6 @@ export function retrieveBookPassages(
   }));
 }
 
-export interface BookChatSegment {
-  kind: 'text' | 'math';
-  text: string;
-  display?: boolean;
-}
-
 /** Normalize common professor LaTeX spellings, including the legacy
  *  `(\\epsilon)` / `(1-\\delta)` forms emitted by early side-chat replies. */
 export function normalizeBookChatMath(text: string): string {
@@ -77,28 +71,6 @@ export function normalizeBookChatMath(text: string): string {
     .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$')
     .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$')
     .replace(/\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)/g, '$$$1$');
-}
-
-/** Split a response into markdown and math so KaTeX never has to be
- *  interpreted by the markdown plugin. Unmatched delimiters remain prose. */
-export function segmentBookChatText(input: string): BookChatSegment[] {
-  const text = normalizeBookChatMath(input);
-  const segments: BookChatSegment[] = [];
-  const math = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
-  let cursor = 0;
-  for (const match of text.matchAll(math)) {
-    const index = match.index ?? 0;
-    if (index > cursor) segments.push({ kind: 'text', text: text.slice(cursor, index) });
-    const display = match[1] !== undefined;
-    segments.push({
-      kind: 'math',
-      text: (display ? match[1]! : match[2]!).trim(),
-      display,
-    });
-    cursor = index + match[0].length;
-  }
-  if (cursor < text.length) segments.push({ kind: 'text', text: text.slice(cursor) });
-  return segments.filter((segment) => segment.kind === 'math' || segment.text.trim().length > 0);
 }
 
 /** Full system prompt addition. Only these retrieved pages may be cited as

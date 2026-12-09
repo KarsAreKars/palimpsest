@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import {
   buildBookChatContext,
+  normalizeBookChatMath,
   retrieveBookPassages,
-  segmentBookChatText,
 } from '@/services/professor/bookChat';
 import type { HpubManifest } from '@/services/narration/script';
 
@@ -24,31 +24,22 @@ const manifest: HpubManifest = {
   }),
 };
 
-describe('book chat math segmentation', () => {
-  test('renders legacy parenthesized LaTeX as inline math', () => {
-    const segments = segmentBookChatText(
-      'Given accuracy (\\epsilon) and confidence (1-\\delta), output a hypothesis.',
+describe('book chat math normalization', () => {
+  test('converts legacy parenthesized LaTeX to inline delimiters', () => {
+    expect(normalizeBookChatMath('Given accuracy (\\epsilon) and confidence (1-\\delta).')).toBe(
+      'Given accuracy $\\epsilon$ and confidence $1-\\delta$.',
     );
-    expect(
-      segments.filter((segment) => segment.kind === 'math').map((segment) => segment.text),
-    ).toEqual(['\\epsilon', '1-\\delta']);
   });
 
-  test('separates display and inline math from surrounding prose', () => {
-    const segments = segmentBookChatText('Before $$\\frac{d}{dx}x^2=2x$$ middle $\\alpha$ after');
-    expect(segments.map((segment) => [segment.kind, segment.text, segment.display])).toEqual([
-      ['text', 'Before ', undefined],
-      ['math', '\\frac{d}{dx}x^2=2x', true],
-      ['text', ' middle ', undefined],
-      ['math', '\\alpha', false],
-      ['text', ' after', undefined],
-    ]);
+  test('preserves display and inline delimiters with surrounding prose', () => {
+    const text = 'Before $$\\frac{d}{dx}x^2=2x$$ middle $\\alpha$ after';
+    expect(normalizeBookChatMath(text)).toBe(text);
   });
 
   test('page citations stay prose', () => {
-    expect(segmentBookChatText('The definition is on page 6 (p. 6).')).toEqual([
-      { kind: 'text', text: 'The definition is on page 6 (p. 6).' },
-    ]);
+    expect(normalizeBookChatMath('The definition is on page 6 (p. 6).')).toBe(
+      'The definition is on page 6 (p. 6).',
+    );
   });
 });
 
