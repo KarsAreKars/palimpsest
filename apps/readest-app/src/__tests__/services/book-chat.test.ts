@@ -66,5 +66,6 @@ describe('book chat retrieval', () => {
     expect(context).toContain('Book evidence.');
     expect(context).toContain('Never invent a page citation');
     expect(context).toContain('text-only');
+    expect(context).toContain('Never answer with raw LaTeX source');
   });
 });
