@@ -1,6 +1,11 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { PiPaperPlaneRight } from 'react-icons/pi';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useEnv } from '@/context/EnvContext';
@@ -16,7 +21,6 @@ import {
   retrieveBookPassages,
 } from '@/services/professor/bookChat';
 import { askProfessorFromUI } from '@/services/professor/askBridge';
-import { Prose } from './wbShared';
 import './bookChat.css';
 
 interface ChatMessage {
@@ -29,6 +33,12 @@ interface BookSource {
   md: string;
   manifest: HpubManifest;
 }
+
+export const BookChatText: React.FC<{ text: string }> = ({ text }) => (
+  <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
+    {normalizeBookChatMath(text)}
+  </ReactMarkdown>
+);
 
 const asText = (value: string | ArrayBuffer): string =>
   typeof value === 'string' ? value : new TextDecoder().decode(value);
@@ -164,11 +174,7 @@ const BookChat: React.FC<{ bookKey: string }> = ({ bookKey }) => {
                     : _('THE BOOK')}
               </span>
               <div className='book-chat-body'>
-                {message.role === 'professor' ? (
-                  <Prose text={normalizeBookChatMath(message.text)} />
-                ) : (
-                  message.text
-                )}
+                {message.role === 'professor' ? <BookChatText text={message.text} /> : message.text}
               </div>
             </div>
           ))
