@@ -67,10 +67,15 @@ export function retrieveBookPassages(
 /** Normalize common professor LaTeX spellings, including the legacy
  *  `(\\epsilon)` / `(1-\\delta)` forms emitted by early side-chat replies. */
 export function normalizeBookChatMath(text: string): string {
-  return text
-    .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$')
-    .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$')
-    .replace(/\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)/g, '$$$1$');
+  return (
+    text
+      .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$')
+      .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$')
+      .replace(/\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)/g, '$$$1$')
+      // A single opening $ paired with $$ (or the reverse) otherwise leaks
+      // raw delimiters into the response instead of becoming inline math.
+      .replace(/(?<!\$)\$([^$\n]+?)\$\$(?!\$)/g, '$$$1$')
+  );
 }
 
 /** Full system prompt addition. Only these retrieved pages may be cited as
@@ -81,7 +86,7 @@ export function buildBookChatContext(passages: BookPassage[]): string {
     .join('\n');
   return `
 
-BOOK CHAT MODE — a silent, text-only conversation beside the book. Answer the reader's question directly and completely, in a form meant to be read. Write ALL mathematics in LaTeX with explicit delimiters: inline $...$ for variables and short expressions, display $$...$$ for equations. Never put LaTeX in plain parentheses such as (\\epsilon)—write $\\epsilon$. Do not speak this answer aloud and do not draw on the page or emit ink annotations. Use the retrieved passages below as the book evidence for this turn. Cite book claims inline with their page number, like (p. 42). Never invent a page citation. If the passages do not answer the question, say what is missing; general knowledge beyond the book must be identified as such. Keep the conversation natural—no quizzes, study plans, review offers, or teaching ceremonies unless the reader explicitly asks.
+BOOK CHAT MODE — a silent, text-only conversation beside the book. Answer the reader's question directly and completely, in a form meant to be read. Write ALL mathematics in LaTeX with explicit delimiters: inline $...$ for variables and short expressions, display $$...$$ for equations. Check that every delimiter and brace is balanced; use simple function notation such as h(x), and if an expression cannot be written cleanly in LaTeX, use plain words rather than malformed markup. Never put LaTeX in plain parentheses such as (\\epsilon)—write $\\epsilon$. Do not speak this answer aloud and do not draw on the page or emit ink annotations. Use the retrieved passages below as the book evidence for this turn. Cite book claims inline with their page number, like (p. 42). Never invent a page citation. If the passages do not answer the question, say what is missing; general knowledge beyond the book must be identified as such. Keep the conversation natural—no quizzes, study plans, review offers, or teaching ceremonies unless the reader explicitly asks.
 
 RETRIEVED PASSAGES:${evidence}`;
 }

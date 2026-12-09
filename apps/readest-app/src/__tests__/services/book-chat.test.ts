@@ -36,6 +36,10 @@ describe('book chat math normalization', () => {
     expect(normalizeBookChatMath(text)).toBe(text);
   });
 
+  test('repairs a single opening delimiter with a double closing delimiter', () => {
+    expect(normalizeBookChatMath('Accuracy $\\epsilon$$.')).toBe('Accuracy $\\epsilon$.');
+  });
+
   test('page citations stay prose', () => {
     expect(normalizeBookChatMath('The definition is on page 6 (p. 6).')).toBe(
       'The definition is on page 6 (p. 6).',
