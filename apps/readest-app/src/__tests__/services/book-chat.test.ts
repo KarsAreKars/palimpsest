@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'vitest';
-import { buildBookChatContext, retrieveBookPassages } from '@/services/professor/bookChat';
+import {
+  buildBookChatContext,
+  retrieveBookPassages,
+  segmentBookChatText,
+} from '@/services/professor/bookChat';
 import type { HpubManifest } from '@/services/narration/script';
 
 const pages = [
@@ -19,6 +23,34 @@ const manifest: HpubManifest = {
     return { page: index + 1, md_char_start: start, md_char_end: start + text.length };
   }),
 };
+
+describe('book chat math segmentation', () => {
+  test('renders legacy parenthesized LaTeX as inline math', () => {
+    const segments = segmentBookChatText(
+      'Given accuracy (\\epsilon) and confidence (1-\\delta), output a hypothesis.',
+    );
+    expect(
+      segments.filter((segment) => segment.kind === 'math').map((segment) => segment.text),
+    ).toEqual(['\\epsilon', '1-\\delta']);
+  });
+
+  test('separates display and inline math from surrounding prose', () => {
+    const segments = segmentBookChatText('Before $$\\frac{d}{dx}x^2=2x$$ middle $\\alpha$ after');
+    expect(segments.map((segment) => [segment.kind, segment.text, segment.display])).toEqual([
+      ['text', 'Before ', undefined],
+      ['math', '\\frac{d}{dx}x^2=2x', true],
+      ['text', ' middle ', undefined],
+      ['math', '\\alpha', false],
+      ['text', ' after', undefined],
+    ]);
+  });
+
+  test('page citations stay prose', () => {
+    expect(segmentBookChatText('The definition is on page 6 (p. 6).')).toEqual([
+      { kind: 'text', text: 'The definition is on page 6 (p. 6).' },
+    ]);
+  });
+});
 
 describe('book chat retrieval', () => {
   test('retrieves relevant pages beyond the visible page', () => {
