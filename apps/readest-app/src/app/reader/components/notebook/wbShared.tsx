@@ -10,6 +10,7 @@ import React, { useMemo } from 'react';
 import { Streamdown } from 'streamdown';
 import { math as streamdownMath } from '@streamdown/math';
 import katex from 'katex';
+import 'katex/dist/katex.min.css';
 
 import { useTranslation } from '@/hooks/useTranslation';
 import type { CheckStepVerdict } from '@/services/professor/mathCheck';
