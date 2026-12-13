@@ -20,12 +20,12 @@ jobs:
     runs-on: macos-15 # Apple Silicon (aarch64) — matches the owner's local build
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive # foliate-js, tao, tauri plugins, turso plugin
 
-      - uses: pnpm/action-setup@v4 # version read from packageManager in root package.json
-      - uses: actions/setup-node@v6
+      - uses: pnpm/action-setup@v6 # version read from packageManager in root package.json
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
