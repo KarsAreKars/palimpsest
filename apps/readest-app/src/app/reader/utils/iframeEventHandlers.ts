@@ -1,5 +1,6 @@
 import { DOUBLE_CLICK_INTERVAL_THRESHOLD_MS, LONG_HOLD_THRESHOLD } from '@/services/constants';
 import { eventDispatcher } from '@/utils/event';
+import { getNarration } from '@/services/narration/speakMode';
 import { findGlossWord } from '@/app/reader/utils/wordlensRuby';
 import { TURN_GESTURE_LEFT_INSET_ATTRIBUTE } from './brightnessGesture';
 import {
@@ -256,6 +257,28 @@ export const handleKeydown = (bookKey: string, event: KeyboardEvent) => {
   }
   if (event.ctrlKey && event.key.toLowerCase() === 'f') {
     event.preventDefault();
+  }
+
+  // Shift+Arrow belongs exclusively to narration sentence skipping. Suppress
+  // Foliate's native page turn, then forward the key exactly once to the
+  // central handler. Calling controller.next()/prev() here as well would skip
+  // two units when the top-window handler receives the forwarded key.
+  if (
+    event.shiftKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+  ) {
+    const narration = getNarration(bookKey);
+    const selection = (event.currentTarget as Document | null)?.getSelection?.();
+    // Native Shift+Arrow selection extension wins whenever there is an active
+    // selection or an extra modifier. Suppression is only for the exact
+    // narration chord with a collapsed caret.
+    if (narration?.controller.active && !interactiveTarget && selection?.isCollapsed !== false) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
   }
 
   // The original iframe KeyboardEvent must be consumed synchronously. A later

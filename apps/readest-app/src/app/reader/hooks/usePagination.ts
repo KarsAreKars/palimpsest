@@ -19,6 +19,7 @@ import { isTauriAppPlatform } from '@/services/environment';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { tauriGetWindowLogicalPosition } from '@/utils/window';
 import { getReadingRulerMoveDirection } from '../utils/readingRuler';
+import { getNarration } from '@/services/narration/speakMode';
 import { useTouchInterceptor } from './useTouchInterceptor';
 
 export type ScrollSource = 'touch' | 'mouse';
@@ -404,6 +405,15 @@ export const usePagination = (
   // All resolve through the shared binding registry. Suppressed while the
   // toolbar is visible so D-pad keys keep driving toolbar spatial navigation.
   const handleHardwarePageTurn = (candidate: KeyCandidate, execute = true): boolean => {
+    // Shift+Arrow is narration-only. Let useBookShortcuts/iframe handling skip
+    // the spoken unit without this global handler also turning the page.
+    if (
+      candidate.shiftKey &&
+      (candidate.id === 'ArrowLeft' || candidate.id === 'ArrowRight') &&
+      getNarration(bookKey)?.controller.active
+    ) {
+      return false;
+    }
     const settings = useSettingsStore.getState().settings.hardwarePageTurner;
     if (!settings?.enabled) return false;
     if (useReaderStore.getState().hoveredBookKey) return false;

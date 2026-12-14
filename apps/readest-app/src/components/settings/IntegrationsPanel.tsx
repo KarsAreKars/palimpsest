@@ -1,6 +1,6 @@
 import './settings.css';
 import React, { useEffect, useState } from 'react';
-import { RiGraduationCapLine, RiMicLine, RiUserVoiceLine } from 'react-icons/ri';
+import { RiFilePdf2Line, RiGraduationCapLine, RiMicLine, RiUserVoiceLine } from 'react-icons/ri';
 import { PiCheckCircle, PiWarningCircle, PiSpinner } from 'react-icons/pi';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useEnv } from '@/context/EnvContext';
@@ -8,6 +8,7 @@ import { useKeyDownActions } from '@/hooks/useKeyDownActions';
 import { useSettingsStore } from '@/store/settingsStore';
 import { DEFAULT_AI_SETTINGS } from '@/services/ai/constants';
 import type { AISettings } from '@/services/ai/types';
+import { DEFAULT_HPUB_SETTINGS, type HpubExtractor, type HpubSettings } from '@/types/settings';
 import { useNarrationSettings } from '@/services/narration/settings';
 import { ElevenLabsProvider, type ElevenLabsQuota } from '@/services/tts/providers/elevenlabs';
 import { getAIFetch } from '@/services/ai/utils/httpFetch';
@@ -15,16 +16,24 @@ import type { TTSVoice } from '@/services/tts/types';
 import SubPageHeader from './SubPageHeader';
 import QwenVoicePicker from './QwenVoicePicker';
 import FishAudioForm from './FishAudioForm';
-import { BoxedList, NavigationRow, SectionTitle, SettingLabel, SettingsRow } from './primitives';
+import {
+  BoxedList,
+  NavigationRow,
+  SectionTitle,
+  SettingLabel,
+  SettingsRow,
+  SettingsSelect,
+} from './primitives';
 
-type SubPage = 'prof' | 'elevenlabs' | 'fish-audio' | 'voice' | null;
+type SubPage = 'prof' | 'hpub' | 'elevenlabs' | 'fish-audio' | 'voice' | null;
 
 /**
- * Integrations panel — AI providers only (PRODUCT.md: Integrations = AI
- * only). Two inline sub-pages, both using the existing NavigationRow →
- * sub-page pattern:
+ * Integrations panel — AI providers, narration voices, and the optional
+ * hosted HPUB extractor. Each uses the existing NavigationRow → sub-page
+ * pattern:
  *
  *   · The Prof — the AI tutor's endpoint (LLM base URL, key, model)
+ *   · HPUB — local Marker (default) or hosted Z.ai GLM-OCR
  *   · ElevenLabs — premium narration voices
  *
  * Upstream sync/cloud/share integrations (KOReader, BookOrbit, Readwise,
@@ -49,7 +58,11 @@ const IntegrationsPanel: React.FC = () => {
   // Deep-link consumption: recognised values match the SubPage union.
   useEffect(() => {
     if (!requestedSubPage) return;
-    if (requestedSubPage === 'prof' || requestedSubPage === 'elevenlabs') {
+    if (
+      requestedSubPage === 'prof' ||
+      requestedSubPage === 'hpub' ||
+      requestedSubPage === 'elevenlabs'
+    ) {
       setSubPage(requestedSubPage);
     }
     setRequestedSubPage(null);
@@ -61,6 +74,12 @@ const IntegrationsPanel: React.FC = () => {
     return (
       <div className='my-4 w-full'>
         <ProfEndpointForm onBack={() => setSubPage(null)} />
+      </div>
+    );
+  if (subPage === 'hpub')
+    return (
+      <div className='my-4 w-full'>
+        <HpubExtractionForm onBack={() => setSubPage(null)} />
       </div>
     );
   if (subPage === 'elevenlabs')
@@ -86,6 +105,9 @@ const IntegrationsPanel: React.FC = () => {
   const profStatus = aiSettings.enabled
     ? aiSettings.openrouterModel || aiSettings.ollamaModel || _('Connected')
     : _('Not connected');
+  const hpubSettings = settings.hpubSettings ?? DEFAULT_HPUB_SETTINGS;
+  const hpubStatus =
+    hpubSettings.extractor === 'glm-ocr' ? _('GLM-OCR · hosted by Z.ai') : _('Marker · on device');
   const elevenlabsStatus = narration.elevenlabsApiKey
     ? narration.elevenlabsVoiceId
       ? _('Connected')
@@ -103,9 +125,7 @@ const IntegrationsPanel: React.FC = () => {
       <div className='w-full px-4'>
         <h2 className='mb-1.5 text-lg font-semibold tracking-tight'>{_('Integrations')}</h2>
         <p className='text-ink/70 text-sm leading-relaxed'>
-          {_(
-            'The services that power the Prof and the narrator. Everything else stays on this device.',
-          )}
+          {_('The services that power the Prof, the narrator, and PDF text extraction.')}
         </p>
       </div>
 
@@ -140,6 +160,101 @@ const IntegrationsPanel: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <div className='w-full' data-setting-id='settings.integrations.hpub'>
+        <SectionTitle className='mb-2'>{_('HPUB')}</SectionTitle>
+        <div className='settings-card eink-bordered overflow-hidden'>
+          <NavigationRow
+            icon={RiFilePdf2Line}
+            title={_('PDF text extraction')}
+            status={hpubStatus}
+            onClick={() => setSubPage('hpub')}
+          />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const HpubExtractionForm: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+  const _ = useTranslation();
+  const { envConfig } = useEnv();
+  const { settings, setSettings, saveSettings } = useSettingsStore();
+  const hpubSettings = settings.hpubSettings ?? DEFAULT_HPUB_SETTINGS;
+  const [extractor, setExtractor] = useState<HpubExtractor>(hpubSettings.extractor);
+  const [apiKey, setApiKey] = useState(hpubSettings.glmOcrApiKey ?? '');
+
+  const saveHpubSetting = async <K extends keyof HpubSettings>(key: K, value: HpubSettings[K]) => {
+    const next = {
+      ...settings,
+      hpubSettings: { ...(settings.hpubSettings ?? DEFAULT_HPUB_SETTINGS), [key]: value },
+    };
+    setSettings(next);
+    await saveSettings(envConfig, next);
+  };
+
+  useEffect(() => {
+    if (extractor !== hpubSettings.extractor) void saveHpubSetting('extractor', extractor);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [extractor]);
+  useEffect(() => {
+    if (apiKey !== (hpubSettings.glmOcrApiKey ?? '')) void saveHpubSetting('glmOcrApiKey', apiKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiKey]);
+
+  return (
+    <div className='w-full space-y-6'>
+      <SubPageHeader
+        parentLabel={_('Integrations')}
+        currentLabel={_('PDF text extraction')}
+        description={_('Choose how imported PDF pages become an HPUB text layer.')}
+        onBack={onBack}
+      />
+
+      <BoxedList
+        title={_('Extractor')}
+        description={_(
+          'Marker keeps PDF pages on this device. Hosted GLM-OCR sends PDF pages off this device to Z.ai for processing.',
+        )}
+      >
+        <SettingsRow label={_('Extraction method')} asLabel>
+          <SettingsSelect
+            value={extractor}
+            onChange={(event) => setExtractor(event.target.value as HpubExtractor)}
+            ariaLabel={_('PDF extraction method')}
+            options={[
+              { value: 'marker', label: _('Local Marker (default)') },
+              { value: 'glm-ocr', label: _('Hosted GLM-OCR (Z.ai)') },
+            ]}
+          />
+        </SettingsRow>
+      </BoxedList>
+
+      <BoxedList
+        title={_('Z.ai API key')}
+        className={extractor === 'marker' ? 'opacity-50' : ''}
+        description={_(
+          'The key is passed only to the selected extraction process and is never written to conversion reports.',
+        )}
+      >
+        <div className='flex flex-col gap-2 py-3 pe-4'>
+          <input
+            type='password'
+            className='paper-field w-full'
+            value={apiKey}
+            onChange={(event) => setApiKey(event.target.value)}
+            placeholder={_('Z.ai API key')}
+            aria-label={_('Z.ai API key')}
+            autoComplete='off'
+            disabled={extractor === 'marker'}
+          />
+          {extractor === 'glm-ocr' && !apiKey.trim() && (
+            <span className='text-stamp text-xs'>
+              {_('Add a Z.ai API key before importing a PDF with hosted GLM-OCR.')}
+            </span>
+          )}
+        </div>
+      </BoxedList>
     </div>
   );
 };

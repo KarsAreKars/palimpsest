@@ -366,6 +366,19 @@ export interface HardwarePageTurnerSettings {
   };
 }
 
+export type HpubExtractor = 'marker' | 'glm-ocr';
+
+export interface HpubSettings {
+  /** Marker remains the default; GLM-OCR is an explicit hosted Z.ai option. */
+  extractor: HpubExtractor;
+  glmOcrApiKey?: string;
+}
+
+export const DEFAULT_HPUB_SETTINGS: HpubSettings = {
+  extractor: 'marker',
+  glmOcrApiKey: '',
+};
+
 export interface SystemSettings {
   version: number;
   migrationVersion: number;
@@ -506,6 +519,8 @@ export interface SystemSettings {
   icloud: ICloudSettings;
 
   aiSettings: AISettings;
+  /** Optional for settings written before hosted PDF extraction was available. */
+  hpubSettings?: HpubSettings;
   /**
    * Per-device id used as the deviceId portion of every HLC this device
    * mints. Lazy-generated on first sync init via uuidv4 (mirrors

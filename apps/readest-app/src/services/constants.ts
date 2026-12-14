@@ -31,6 +31,7 @@ import {
   S3Settings,
   OneDriveSettings,
   ICloudSettings,
+  DEFAULT_HPUB_SETTINGS,
 } from '@/types/settings';
 import { UserStorageQuota, UserDailyTranslationQuota } from '@/types/quota';
 import { getDefaultMaxBlockSize, getDefaultMaxInlineSize } from '@/utils/config';
@@ -227,6 +228,7 @@ export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
   onedrive: DEFAULT_ONEDRIVE_SETTINGS,
   icloud: DEFAULT_ICLOUD_SETTINGS,
   aiSettings: DEFAULT_AI_SETTINGS,
+  hpubSettings: DEFAULT_HPUB_SETTINGS,
 
   lastSyncedAtBooks: 0,
   lastSyncedAtConfigs: 0,

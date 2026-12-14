@@ -63,8 +63,11 @@ vi.mock('@/store/sidebarStore', () => ({
   useSidebarStore: Object.assign(() => ({}), { getState: () => ({ sideBarBookKey: 'book-1' }) }),
 }));
 
+vi.mock('@/services/narration/speakMode', () => ({ getNarration: vi.fn() }));
+
 import { usePagination } from '@/app/reader/hooks/usePagination';
 import { handleKeydown } from '@/app/reader/utils/iframeEventHandlers';
+import { getNarration } from '@/services/narration/speakMode';
 
 const makeView = () => ({
   renderer: { scrolled: false },
@@ -101,6 +104,7 @@ const dispatchIframeKey = (
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(getNarration).mockReturnValue(undefined);
   h.settingsState = { settings: { hardwarePageTurner } };
 });
 
@@ -171,6 +175,21 @@ describe('usePagination hardware DOM bindings', () => {
     dispatchIframeKey({ ctrlKey: true, altKey: true, altGraphKey: true });
 
     expect(view.next).toHaveBeenCalledTimes(1);
+  });
+
+  test('narration Shift+Arrow bypasses the hardware page-turn handler', () => {
+    vi.mocked(getNarration).mockReturnValue({
+      controller: { active: true },
+      speakMode: true,
+    } as never);
+    const view = makeView();
+    const viewRef = { current: view as unknown as FoliateView };
+    const containerRef = { current: null };
+    renderHook(() => usePagination('book-1', viewRef, containerRef));
+
+    dispatchIframeKey({ ctrlKey: true, shiftKey: true });
+
+    expect(view.next).not.toHaveBeenCalled();
   });
 
   test('cancels the original iframe key event before its browser default runs', () => {

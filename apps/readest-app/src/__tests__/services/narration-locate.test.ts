@@ -71,6 +71,21 @@ describe('locateWordInSpan', () => {
   it('returns null for nonsense', () => {
     expect(locateWordInSpan(MD, 0, 67, 'zebra')).toBeNull();
   });
+
+  it('uses multi-word context to find the right occurrence, not the first', () => {
+    // "ring" appears once but with context "ideal is finitely" the phrase
+    // is unique and resolves to offset 39 (ideal), not offset 22 (ring).
+    expect(locateWordInSpan(MD, 0, 67, 'ideal', 'ideal is finitely')).toBe(39);
+  });
+
+  it('context disambiguates a word that appears multiple times', () => {
+    const repeated = 'the cat sat. the dog ran. the cat ran.';
+    // "cat" appears at offset 4 and 28. Without context, first wins (4).
+    expect(locateWordInSpan(repeated, 0, repeated.length, 'cat')).toBe(4);
+    // With context "the cat ran", the unique phrase match resolves to the
+    // cat in the last sentence (offset 30), not the first (offset 4).
+    expect(locateWordInSpan(repeated, 0, repeated.length, 'cat', 'the cat ran')).toBe(30);
+  });
 });
 
 describe('resolveClickToUnit (plan §5 steps 2-4)', () => {

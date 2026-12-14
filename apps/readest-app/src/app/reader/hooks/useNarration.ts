@@ -6,14 +6,15 @@
  * wires the reader surface:
  *   - 'narration-word-click' messages (from FoliateViewer's iframe click
  *     interception) → start reading at the clicked word
- *   - unit-change → PDF page turn + sentence highlight on the text layer
- *   - Space / ArrowRight / ArrowLeft → pause/resume / next / previous
- *     sentence, for both main-window and iframe-originated keys
+ *   - unit-change → spoken-page tracking + sentence underline on the text
+ *     layer (the reader never force-navigates to the narrator)
+ *   - Space / Shift+ArrowRight / Shift+ArrowLeft → pause/resume / next /
+ *     previous sentence; plain arrows always turn pages
  *
  * When no narration exists for the book (extraction pending, plain web
  * import), this hook is inert and the upstream TTS path is untouched.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useEnv } from '@/context/EnvContext';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
@@ -26,7 +27,7 @@ import {
   setNarrationSpeakMode,
   getNarration,
 } from '@/services/narration/speakMode';
-import { applyUnitHighlight, clearUnitHighlight } from '@/services/narration/highlight';
+import { stopUnitHighlightWatch, watchUnitHighlight } from '@/services/narration/highlight';
 import type { NarrationUnit } from '@/services/narration';
 
 interface SectionContent {
@@ -38,67 +39,108 @@ export const useNarration = ({ bookKey }: { bookKey: string }) => {
   const { appService } = useEnv();
   const getBookData = useBookDataStore((s) => s.getBookData);
   const getView = useReaderStore((s) => s.getView);
+  const foliateView = useReaderStore((s) => s.viewStates[bookKey]?.view);
   const controllerRef = useRef<NarrationController | null>(null);
-  // Last narration page we positioned the view on. In two-page spread mode a
-  // goTo into the visible spread emits no relocate, so the progress store's
-  // index never catches up to the spoken page — without this ref the turn
-  // guard would re-navigate on every unit of the same page (history spam).
-  const lastTurnedPageRef = useRef<number | null>(null);
+  // The currently spoken unit is tracked independently of the visible page:
+  // narration never forces a page turn. The reader offers a return plate when
+  // the user has moved somewhere else.
+  const lastUnitRef = useRef<NarrationUnit | null>(null);
+  const [narratorPage, setNarratorPage] = useState<number | null>(null);
+  const [visiblePage, setVisiblePage] = useState<number | null>(
+    (getBookProgress(bookKey)?.index ?? 0) + 1,
+  );
   // Set by the session-lifecycle effect; invoked by the settings effect to
   // hot-swap provider/voice mid-session without losing the reader's place.
   const rebuildRef = useRef<(() => Promise<void>) | null>(null);
+  const relocateTimerRef = useRef<number | null>(null);
   const [available, setAvailable] = useState(false);
+
+  const highlightUnit = useCallback(
+    (unit: NarrationUnit) => {
+      lastUnitRef.current = unit;
+      setNarratorPage(unit.page ?? null);
+      const view = getView(bookKey);
+      const contents = (view?.renderer?.getContents?.() ?? []) as SectionContent[];
+      const controller = controllerRef.current;
+      if (!controller) return;
+      // Stop stale watchers before underlining the current unit. The watcher
+      // re-applies after zoom/text-layer rebuilds, including when the user
+      // leaves this page and later comes back.
+      for (const c of contents) if (c.doc) stopUnitHighlightWatch(c.doc);
+      const target = contents.find((c) => c.index === (unit.page ?? 0) - 1);
+      if (target?.doc) {
+        watchUnitHighlight(target.doc, controller.md.slice(unit.md_start, unit.md_end));
+      }
+    },
+    [bookKey, getView],
+  );
+
+  const onRelocate = useCallback(
+    (event: Event) => {
+      // Use Foliate's live page, not the rAF-debounced progress store: the
+      // return plate must disappear immediately when the user manually comes
+      // back to the narrator's page.
+      const detail = (event as CustomEvent).detail;
+      const index = detail?.section?.current ?? detail?.index;
+      if (typeof index === 'number') {
+        setVisiblePage(index + 1);
+        console.info('narration: visible page', index + 1, 'narrator', lastUnitRef.current?.page);
+      }
+      const unit = lastUnitRef.current;
+      if (relocateTimerRef.current !== null) window.clearTimeout(relocateTimerRef.current);
+      relocateTimerRef.current = unit
+        ? window.setTimeout(() => {
+            relocateTimerRef.current = null;
+            if (lastUnitRef.current === unit) highlightUnit(unit);
+          }, 120)
+        : null;
+    },
+    [highlightUnit],
+  );
+
+  // Subscribe only when Foliate actually exists. The old lifecycle attached
+  // once at narration-load time; if the view was not ready, visiblePage stayed
+  // stale forever and the return plate never dismissed itself.
+  useEffect(() => {
+    if (!available || !foliateView) return;
+    // The view already forwards the renderer's relocate event. Listening to
+    // both sources scheduled every highlight pass twice.
+    foliateView.addEventListener('relocate', onRelocate);
+    return () => {
+      foliateView.removeEventListener('relocate', onRelocate);
+      if (relocateTimerRef.current !== null) {
+        window.clearTimeout(relocateTimerRef.current);
+        relocateTimerRef.current = null;
+      }
+    };
+  }, [available, foliateView, onRelocate]);
 
   // ── session lifecycle ─────────────────────────────────────────────────────
   useEffect(() => {
     let cancelled = false;
     const book = getBookData(bookKey)?.book;
     if (!appService || !book) return;
-
-    const highlightUnit = (unit: NarrationUnit) => {
-      const view = getView(bookKey);
-      const contents = (view?.renderer?.getContents?.() ?? []) as SectionContent[];
-      const controller = controllerRef.current;
-      if (!controller) return;
-      // Clear highlight on any rendered page, then mark the current unit's.
-      for (const c of contents) if (c.doc) clearUnitHighlight(c.doc);
-      const target = contents.find((c) => c.index === (unit.page ?? 0) - 1);
-      if (target?.doc) {
-        applyUnitHighlight(target.doc, controller.md.slice(unit.md_start, unit.md_end));
-      }
-    };
+    const initialIndex = getBookProgress(bookKey)?.index;
+    if (typeof initialIndex === 'number') setVisiblePage(initialIndex + 1);
 
     const onUnitChange = (e: Event) => {
       const unit = (e as CustomEvent<{ unit: NarrationUnit | null }>).detail?.unit;
       if (!unit?.page) return;
       console.info('narration: unit', unit.unit, 'page', unit.page, unit.kind);
-      if (unit.page === lastTurnedPageRef.current) {
-        highlightUnit(unit);
-        return;
-      }
-      lastTurnedPageRef.current = unit.page;
-      const view = getView(bookKey);
-      const currentIndex = getBookProgress(bookKey)?.index;
-      if (view && currentIndex !== undefined && currentIndex !== unit.page - 1) {
-        // Canonical fixed-layout navigation (same call PageJumpInput makes):
-        // view-level goTo resolves the index, pushes history, and emits the
-        // relocate event that updates the progress store.
-        console.info('narration: page-turn follow —', currentIndex + 1, '→', unit.page);
-        Promise.resolve(view.goTo(unit.page - 1)).catch((err) =>
-          console.warn('narration: page-turn follow failed', err),
-        );
-        // Let the target page render before highlighting into its text layer.
-        setTimeout(() => highlightUnit(unit), 350);
-      } else {
-        highlightUnit(unit);
-      }
+      highlightUnit(unit);
     };
 
     const onEnded = () => {
       setNarrationSpeakMode(bookKey, false);
+      if (relocateTimerRef.current !== null) {
+        window.clearTimeout(relocateTimerRef.current);
+        relocateTimerRef.current = null;
+      }
+      lastUnitRef.current = null;
+      setNarratorPage(null);
       const view = getView(bookKey);
       const contents = (view?.renderer?.getContents?.() ?? []) as SectionContent[];
-      for (const c of contents) if (c.doc) clearUnitHighlight(c.doc);
+      for (const c of contents) if (c.doc) stopUnitHighlightWatch(c.doc);
     };
 
     (async () => {
@@ -111,6 +153,8 @@ export const useNarration = ({ bookKey }: { bookKey: string }) => {
         existing.controller.addEventListener('unit-change', onUnitChange);
         existing.controller.addEventListener('book-ended', onEnded);
         existing.controller.addEventListener('stopped', onEnded);
+        const currentUnit = existing.controller.player.currentUnit;
+        if (currentUnit) highlightUnit(currentUnit);
         setAvailable(true);
         console.info('narration: adopted live session');
         return;
@@ -228,13 +272,19 @@ export const useNarration = ({ bookKey }: { bookKey: string }) => {
   useEffect(() => {
     if (!available) return;
     const onMessage = (e: MessageEvent) => {
-      const data = e.data as { type?: string; bookKey?: string; page?: number; word?: string };
+      const data = e.data as {
+        type?: string;
+        bookKey?: string;
+        page?: number;
+        word?: string;
+        context?: string;
+      };
       if (data?.type !== 'narration-word-click' || data.bookKey !== bookKey) return;
       const controller = controllerRef.current;
       if (!controller || !data.page || !data.word) return;
       setNarrationSpeakMode(bookKey, true);
       console.info('narration: click-to-speak — page', data.page, JSON.stringify(data.word));
-      void controller.startFromWord(data.page, data.word);
+      void controller.startFromWord(data.page, data.word, data.context);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -245,5 +295,23 @@ export const useNarration = ({ bookKey }: { bookKey: string }) => {
   // in useTTSControl); arrows → goLeft/goRight in useBookShortcuts (narration
   // sentence skip while a session is active). Covers window and iframe keys.
 
-  return { narrationAvailable: available, narrationController: controllerRef.current };
+  const jumpToNarration = () => {
+    const page = lastUnitRef.current?.page;
+    if (!page) return;
+    Promise.resolve(getView(bookKey)?.goTo(page - 1))
+      .then(() => {
+        // Same-spread goTo may emit no relocate. Reconcile explicitly so the
+        // return plate disappears even when the target was already visible.
+        setVisiblePage(page);
+      })
+      .catch((error) => console.warn('narration: return-to-speaker failed', error));
+  };
+
+  return {
+    narrationAvailable: available,
+    narrationController: controllerRef.current,
+    narratorPage,
+    visiblePage,
+    jumpToNarration,
+  };
 };

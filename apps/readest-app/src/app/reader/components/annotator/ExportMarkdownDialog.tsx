@@ -79,7 +79,7 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
 {% endif %}## {{ title }}
 **${_('Author')}**: {{ author }}
 
-**${_('Exported from Readest')}**: {{ exportDate | date('%Y-%m-%d') }}
+**${_('Exported from Palimpsest')}**: {{ exportDate | date('%Y-%m-%d') }}
 
 ---
 
@@ -320,7 +320,9 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
 
       // Add export date
       if (exportConfig.includeDate) {
-        lines.push(`**${_('Exported from Readest')}**: ${new Date().toISOString().slice(0, 10)}`);
+        lines.push(
+          `**${_('Exported from Palimpsest')}**: ${new Date().toISOString().slice(0, 10)}`,
+        );
         lines.push('');
       }
 
@@ -469,13 +471,13 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
           >
             <option value='markdown'>{_('Markdown')}</option>
             <option value='text'>{_('Plain Text')}</option>
-            <option value='json'>{_('JSON (Readest)')}</option>
+            <option value='json'>{_('JSON (Palimpsest)')}</option>
           </select>
         </div>
 
         {isJson && (
           <p className='text-ink/70 text-xs'>
-            {_('A machine-readable file that Readest can import back into any book.')}
+            {_('A machine-readable file that Palimpsest can import back into any book.')}
           </p>
         )}
 
@@ -732,8 +734,10 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
                         <p className='mb-2 font-bold'>{_('Template Syntax:')}</p>
                         <ul className='space-y-1 font-mono'>
                           <li>
-                            <code className='bg-paperlight rounded-[2px] px-1'>{'{{ variable }}'}</code> -{' '}
-                            {_('Insert value')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              {'{{ variable }}'}
+                            </code>{' '}
+                            - {_('Insert value')}
                           </li>
                           <li>
                             <code className='bg-paperlight rounded-[2px] px-1'>
@@ -777,56 +781,76 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
                             {_('Export date')}
                           </li>
                           <li>
-                            <code className='bg-paperlight rounded-[2px] px-1'>coverImageUrl</code> -{' '}
-                            {_('Public cover image URL (empty if unavailable)')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>coverImageUrl</code>{' '}
+                            - {_('Public cover image URL (empty if unavailable)')}
                           </li>
                           <li>
                             <code className='bg-paperlight rounded-[2px] px-1'>chapters</code> -{' '}
                             {_('Array of chapters')}
                           </li>
                           <li className='ml-4'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>chapter.title</code> -{' '}
-                            {_('Chapter title')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>chapter.title</code>{' '}
+                            - {_('Chapter title')}
                           </li>
                           <li className='ml-4'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>chapter.annotations</code> -{' '}
-                            {_('Array of annotations')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              chapter.annotations
+                            </code>{' '}
+                            - {_('Array of annotations')}
                           </li>
                           <li className='ml-8'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>annotation.text</code> -{' '}
-                            {_('Highlighted text')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              annotation.text
+                            </code>{' '}
+                            - {_('Highlighted text')}
                           </li>
                           <li className='ml-8'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>annotation.note</code> -{' '}
-                            {_('Annotation note')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              annotation.note
+                            </code>{' '}
+                            - {_('Annotation note')}
                           </li>
                           <li className='ml-8'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>annotation.style</code> -{' '}
-                            {_('Annotation style')}: underline | highlight | squiggly
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              annotation.style
+                            </code>{' '}
+                            - {_('Annotation style')}: underline | highlight | squiggly
                           </li>
                           <li className='ml-8'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>annotation.color</code> -{' '}
-                            {_('Annotation color')}: yellow | red | green | blue | violet
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              annotation.color
+                            </code>{' '}
+                            - {_('Annotation color')}: yellow | red | green | blue | violet
                           </li>
                           <li className='ml-8'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>annotation.page</code> -{' '}
-                            {_('Annotation page number')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              annotation.page
+                            </code>{' '}
+                            - {_('Annotation page number')}
                           </li>
                           <li className='ml-8'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>annotation.timestamp</code> -{' '}
-                            {_('Annotation time')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              annotation.timestamp
+                            </code>{' '}
+                            - {_('Annotation time')}
                           </li>
                           <li className='ml-8'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>annotation.link</code> -{' '}
-                            {_('Annotation link (follows the selected Link Type)')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              annotation.link
+                            </code>{' '}
+                            - {_('Annotation link (follows the selected Link Type)')}
                           </li>
                           <li className='ml-8'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>annotation.appLink</code> -{' '}
-                            {_('App deeplink (readest://)')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              annotation.appLink
+                            </code>{' '}
+                            - {_('App deeplink (readest://)')}
                           </li>
                           <li className='ml-8'>
-                            <code className='bg-paperlight rounded-[2px] px-1'>annotation.webLink</code> -{' '}
-                            {_('Universal web link (https://)')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              annotation.webLink
+                            </code>{' '}
+                            - {_('Universal web link (https://)')}
                           </li>
                         </ul>
                       </div>
@@ -835,8 +859,10 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
                         <ul className='space-y-1 font-mono'>
                           <li>
                             <code className='bg-paperlight rounded-[2px] px-1'>date</code> /{' '}
-                            <code className='bg-paperlight rounded-[2px] px-1'>{"date('%Y-%m-%d')"}</code> -{' '}
-                            {_('Format date')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              {"date('%Y-%m-%d')"}
+                            </code>{' '}
+                            - {_('Format date')}
                           </li>
                           <li>
                             <code className='bg-paperlight rounded-[2px] px-1'>blockquote</code> -{' '}
@@ -862,7 +888,9 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
                             {_('Truncate to n characters')}
                           </li>
                           <li>
-                            <code className='bg-paperlight rounded-[2px] px-1'>{"replace('a', 'b')"}</code>{' '}
+                            <code className='bg-paperlight rounded-[2px] px-1'>
+                              {"replace('a', 'b')"}
+                            </code>{' '}
                             - {_('Replace text')}
                           </li>
                           <li>
@@ -879,8 +907,8 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
                             {_('First/last element')}
                           </li>
                           <li>
-                            <code className='bg-paperlight rounded-[2px] px-1'>{"join(', ')"}</code> -{' '}
-                            {_('Join array')}
+                            <code className='bg-paperlight rounded-[2px] px-1'>{"join(', ')"}</code>{' '}
+                            - {_('Join array')}
                           </li>
                         </ul>
                       </div>
@@ -954,9 +982,7 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
                 'max-h-[40vh] select-text break-words',
               )}
               dangerouslySetInnerHTML={{
-                __html:
-                  htmlPreview ||
-                  `<p class="text-mutedink">${_('No content to preview')}</p>`,
+                __html: htmlPreview || `<p class="text-mutedink">${_('No content to preview')}</p>`,
               }}
             />
           )}

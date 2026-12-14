@@ -196,9 +196,7 @@ const DEFAULT_SHORTCUTS = {
     section: 'Window',
   },
   onGoLeft: {
-    // Shift+← is the always-page-turn override while narration owns plain
-    // arrows (UX spec E); onAdjustTextSelection still wins when a selection
-    // exists (it runs first and only claims the key when it extends one).
+    // Plain arrows always turn pages; Shift+← skips narration one unit.
     keys: ['ArrowLeft', 'h', 'shift+ ', 'shift+ArrowLeft'],
     description: _('Go Left / Previous Page'),
     section: 'Navigation',
@@ -219,12 +217,13 @@ const DEFAULT_SHORTCUTS = {
     section: 'Navigation',
   },
   onGoNext: {
-    keys: ['shift+j', 'shift+ArrowRight', 'shift+ArrowDown', 'PageDown'],
+    // Shift+←/→ belongs to narration only, never page/history navigation.
+    keys: ['shift+j', 'shift+ArrowDown', 'PageDown'],
     description: _('Next Page'),
     section: 'Navigation',
   },
   onGoPrev: {
-    keys: ['shift+k', 'shift+ArrowLeft', 'shift+ArrowUp', 'PageUp'],
+    keys: ['shift+k', 'shift+ArrowUp', 'PageUp'],
     description: _('Previous Page'),
     section: 'Navigation',
   },
@@ -269,12 +268,12 @@ const DEFAULT_SHORTCUTS = {
     section: 'Navigation',
   },
   onGoBack: {
-    keys: ['shift+ArrowLeft', 'shift+h', 'alt+ArrowLeft'],
+    keys: ['shift+h', 'alt+ArrowLeft'],
     description: _('Go Back'),
     section: 'Navigation',
   },
   onGoForward: {
-    keys: ['shift+ArrowRight', 'shift+l', 'alt+ArrowRight'],
+    keys: ['shift+l', 'alt+ArrowRight'],
     description: _('Go Forward'),
     section: 'Navigation',
   },
@@ -364,6 +363,16 @@ export const loadShortcuts = (): ShortcutConfig => {
         result[shortcutKey] = { ...result[shortcutKey], keys: value };
       }
     }
+  }
+  // 2026-12 narration ownership migration: older default/custom maps bound
+  // Shift+←/→ to narration AND page/history actions simultaneously. Strip it
+  // from the latter even when a user has a persisted custom map, otherwise
+  // one keypress still skips narration and turns the page.
+  for (const key of ['onGoNext', 'onGoPrev', 'onGoBack', 'onGoForward'] as const) {
+    result[key] = {
+      ...result[key],
+      keys: result[key].keys.filter((k) => k !== 'shift+ArrowLeft' && k !== 'shift+ArrowRight'),
+    };
   }
   return result;
 };

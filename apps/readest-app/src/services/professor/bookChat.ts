@@ -67,15 +67,21 @@ export function retrieveBookPassages(
 /** Normalize common professor LaTeX spellings, including the legacy
  *  `(\\epsilon)` / `(1-\\delta)` forms emitted by early side-chat replies. */
 export function normalizeBookChatMath(text: string): string {
-  return (
-    text
-      .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$')
-      .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$')
-      .replace(/\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)/g, '$$$1$')
-      // A single opening $ paired with $$ (or the reverse) otherwise leaks
-      // raw delimiters into the response instead of becoming inline math.
-      .replace(/(?<!\$)\$([^$\n]+?)\$\$(?!\$)/g, '$$$1$')
-  );
+  const normalized = text
+    .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$')
+    .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$')
+    // A single opening $ paired with $$ otherwise leaks raw delimiters.
+    .replace(/(?<!\$)\$([^$\n]+?)\$\$(?!\$)/g, '$$$1$');
+  // Protect existing inline/display math. The legacy parenthesis repair is
+  // only for prose such as (\\epsilon); applying it inside $$(1-\\epsilon)$$
+  // corrupts a valid equation into nested delimiters.
+  return normalized
+    .split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g)
+    .map((part) => {
+      if (part.startsWith('$')) return part;
+      return part.replace(/\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)/g, '$$$1$');
+    })
+    .join('');
 }
 
 /** Full system prompt addition. Only these retrieved pages may be cited as

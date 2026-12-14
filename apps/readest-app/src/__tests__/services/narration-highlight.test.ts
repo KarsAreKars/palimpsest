@@ -1,5 +1,11 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { findSpanRange } from '@/services/narration/highlight';
+import {
+  findSpanRange,
+  HIGHLIGHT_CLASS,
+  stopUnitHighlightWatch,
+  watchUnitHighlight,
+} from '@/services/narration/highlight';
 
 // Simulated PDF.js text-layer spans for a page fragment.
 const SPANS = [
@@ -38,5 +44,34 @@ describe('findSpanRange', () => {
     expect(findSpanRange(SPANS, 'the quick brown zebra jumps over')).toBeNull();
     expect(findSpanRange(SPANS, 'ab')).toBeNull();
     expect(findSpanRange([], 'anything at all')).toBeNull();
+  });
+});
+
+describe('watchUnitHighlight', () => {
+  it('re-applies the spoken underline after PDF.js rebuilds the text layer', async () => {
+    document.body.innerHTML = `<div class="textLayer">${SPANS.map((text) => `<span>${text}</span>`).join('')}</div>`;
+    watchUnitHighlight(document, 'every ideal is finitely generated');
+    expect(document.querySelectorAll(`.${HIGHLIGHT_CLASS}`).length).toBeGreaterThan(0);
+
+    // Zoom/page rerender: PDF.js destroys the old spans and creates new ones.
+    const layer = document.querySelector('.textLayer')!;
+    layer.innerHTML = SPANS.map((text) => `<span>${text}</span>`).join('');
+    expect(document.querySelectorAll(`.${HIGHLIGHT_CLASS}`).length).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(document.querySelectorAll(`.${HIGHLIGHT_CLASS}`).length).toBeGreaterThan(0);
+
+    stopUnitHighlightWatch(document);
+    expect(document.querySelectorAll(`.${HIGHLIGHT_CLASS}`).length).toBe(0);
+  });
+
+  it('does not resurrect the underline from a queued frame after stop', async () => {
+    document.body.innerHTML = `<div class="textLayer">${SPANS.map((text) => `<span>${text}</span>`).join('')}</div>`;
+    watchUnitHighlight(document, 'every ideal is finitely generated');
+    document.querySelector('.textLayer')!.innerHTML = SPANS.map(
+      (text) => `<span>${text}</span>`,
+    ).join('');
+    stopUnitHighlightWatch(document);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(document.querySelectorAll(`.${HIGHLIGHT_CLASS}`).length).toBe(0);
   });
 });

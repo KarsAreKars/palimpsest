@@ -6,7 +6,7 @@
 //! library directory. The script speaks a tiny protocol: progress on stderr,
 //! a single JSON result object as the last stdout line, and exit codes
 //! 0 (ok) / 2 (scanned rejection) / 3 (quality gate) / 4 (edition mismatch,
-//! fusion lane) / 1 (error).
+//! fusion lane) / 5 (hosted-OCR cancellation) / 1 (error).
 //!
 //! Interpreter resolution order:
 //!   1. `PALIMPSEST_PYTHON` env var (dev: point at a marker-pdf venv)
@@ -129,6 +129,11 @@ pub async fn hpub_extract(
     llm_api_key: Option<String>,
     llm_base_url: Option<String>,
     llm_model: Option<String>,
+    extractor: Option<String>,
+    glm_ocr_api_key: Option<String>,
+    glm_ocr_base_url: Option<String>,
+    glm_ocr_model: Option<String>,
+    cancel_file: Option<String>,
 ) -> Result<Value, String> {
     let script = resolve_script(&app)?;
     let python = resolve_python();
@@ -150,8 +155,29 @@ pub async fn hpub_extract(
         // resumes from cached model output instead of re-extracting.
         cmd.arg("--workdir").arg(w);
     }
+    let extractor = extractor.unwrap_or_else(|| "marker".to_string());
+    if !matches!(extractor.as_str(), "marker" | "glm-ocr") {
+        return Err(format!("unsupported hpub extractor: {extractor}"));
+    }
+    cmd.arg("--extractor").arg(&extractor);
+    if let Some(path) = cancel_file.filter(|p| !p.is_empty()) {
+        cmd.arg("--cancel-file").arg(path);
+    }
     if use_llm.unwrap_or(false) {
         cmd.arg("--use-llm");
+    }
+    // Hosted OCR credentials are scoped to the selected child only. They
+    // are never logged, persisted in extraction.json, or sent to Marker.
+    if extractor == "glm-ocr" {
+        if let Some(key) = glm_ocr_api_key.filter(|k| !k.is_empty()) {
+            cmd.env("GLM_OCR_API_KEY", key);
+        }
+        if let Some(base) = glm_ocr_base_url.filter(|b| !b.is_empty()) {
+            cmd.env("GLM_OCR_ENDPOINT", base);
+        }
+        if let Some(model) = glm_ocr_model.filter(|m| !m.is_empty()) {
+            cmd.env("GLM_OCR_MODEL", model);
+        }
     }
     // LLM assist credentials, scoped to the child process only — the key
     // never enters the app env. Any OpenAI-compatible multimodal endpoint.
@@ -285,8 +311,9 @@ pub async fn hpub_extract(
     );
 
     if is_structured_status(status.code()) {
-        // 0 ok; 2 scanned rejection; 3 quality gate; 4 edition mismatch —
-        // all carry a JSON status the JS layer turns into user-facing import
+        // 0 ok; 2 scanned rejection; 3 quality gate; 4 edition mismatch;
+        // 5 hosted-OCR cancellation — all carry JSON the JS layer turns into
+        // user-facing import
         // feedback (E6: exit 4 was previously unmatched, surfacing as a
         // generic "sidecar failed" error with the actionable detail lost).
         Ok(result)
@@ -305,7 +332,7 @@ pub async fn hpub_extract(
 /// layer turns into user-facing import feedback (as opposed to 1/error and
 /// signal deaths, which surface as a generic sidecar failure).
 fn is_structured_status(code: Option<i32>) -> bool {
-    matches!(code, Some(0) | Some(2) | Some(3) | Some(4))
+    matches!(code, Some(0) | Some(2) | Some(3) | Some(4) | Some(5))
 }
 
 #[cfg(test)]
@@ -324,7 +351,7 @@ mod tests {
     fn exit_code_classification_matches_sidecar_protocol() {
         // E6: 4 (edition mismatch, fusion lane) must be treated as a
         // structured rejection like 2/3 — not a generic sidecar failure.
-        for code in [Some(0), Some(2), Some(3), Some(4)] {
+        for code in [Some(0), Some(2), Some(3), Some(4), Some(5)] {
             assert!(is_structured_status(code), "{code:?} should be structured");
         }
         assert!(!is_structured_status(Some(1)));

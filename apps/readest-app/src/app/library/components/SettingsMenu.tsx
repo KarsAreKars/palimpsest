@@ -248,8 +248,8 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
               label={_('Set PIN…')}
               tooltip={
                 appService?.isMobileApp
-                  ? _('Require a PIN (and biometrics, if available) to open Readest')
-                  : _('Require a 4-digit PIN to open Readest')
+                  ? _('Require a PIN (and biometrics, if available) to open Palimpsest')
+                  : _('Require a 4-digit PIN to open Palimpsest')
               }
               onClick={() => openAppLockDialog('set')}
             />

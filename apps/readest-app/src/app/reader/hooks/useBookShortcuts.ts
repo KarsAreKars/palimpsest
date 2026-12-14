@@ -103,16 +103,15 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
     return extended;
   };
 
-  // Palimpsest: while a narration session is active, arrow keys belong to
-  // sentence navigation (plan §5), not page pagination. Space already routes
-  // through onTTSPlayPause → tts-toggle-play → the narration delegation.
+  // Palimpsest: arrow keys ALWAYS turn pages — even during narration — so
+  // flicking through a book never gets trapped. Shift+←/→ is the narration
+  // sentence/block skip. Space still routes through onTTSPlayPause →
+  // tts-toggle-play → the narration delegation.
   const narrationActive = () => {
     const entry = sideBarBookKey ? getNarration(sideBarBookKey) : undefined;
     return entry?.controller.active ? entry : undefined;
   };
 
-  // Shift+←/→ is the always-page-turn override: it bypasses the narration
-  // branch entirely, so the user is never trapped in sentence-skip mode.
   const shiftHeld = (event?: KeyboardEvent | MessageEvent) => {
     const src = event instanceof KeyboardEvent ? event : (event?.data as { shiftKey?: boolean });
     return !!src?.shiftKey;
@@ -121,7 +120,9 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
   const goLeft = (event?: KeyboardEvent | MessageEvent) => {
     if (isDeskVisible) return;
     const narration = narrationActive();
-    if (narration && !shiftHeld(event)) {
+    if (narration && shiftHeld(event)) {
+      event?.preventDefault();
+      event?.stopImmediatePropagation();
       void narration.controller.prev();
       return;
     }
@@ -141,7 +142,9 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
   const goRight = (event?: KeyboardEvent | MessageEvent) => {
     if (isDeskVisible) return;
     const narration = narrationActive();
-    if (narration && !shiftHeld(event)) {
+    if (narration && shiftHeld(event)) {
+      event?.preventDefault();
+      event?.stopImmediatePropagation();
       void narration.controller.next();
       return;
     }

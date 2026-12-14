@@ -26,6 +26,7 @@ import type { AppService } from '@/types/system';
 import type { Book } from '@/types/book';
 import { getDir, getLocalBookFilename } from '@/utils/book';
 import { useSettingsStore } from '@/store/settingsStore';
+import { DEFAULT_HPUB_SETTINGS } from '@/types/settings';
 
 export type HpubRejectionReason = 'scanned' | 'quality_gate' | 'empty_extraction';
 
@@ -199,8 +200,13 @@ class ExtractionQueue {
       // Marker routes equation/table blocks through it — the difference
       // between display math becoming spoken LaTeX and being silently
       // dropped from the text layer.
-      const aiSettings = useSettingsStore.getState().settings?.aiSettings;
+      const settings = useSettingsStore.getState().settings;
+      const aiSettings = settings?.aiSettings;
       const llmKey = aiSettings?.openrouterApiKey ?? '';
+      const hpubSettings = settings?.hpubSettings ?? DEFAULT_HPUB_SETTINGS;
+      const extractor = hpubSettings.extractor === 'glm-ocr' ? 'glm-ocr' : 'marker';
+      // Never expose a hosted credential to the local Marker process.
+      const glmOcrApiKey = extractor === 'glm-ocr' ? (hpubSettings.glmOcrApiKey?.trim() ?? '') : '';
       // Vision-assist extraction (--use-llm) is OFF by default: marker's
       // OpenAI service issues hundreds of serial per-block vision calls and
       // wedges silently on dead sockets (CLOSE_WAIT, 0% CPU, zero API usage
@@ -212,6 +218,11 @@ class ExtractionQueue {
       live.llm = Boolean(llmKey); // the cleanup pass still runs when keyed
       let unlisten: (() => void) | undefined;
       try {
+        if (extractor === 'glm-ocr' && !glmOcrApiKey) {
+          throw new Error(
+            'Hosted GLM-OCR needs a Z.ai API key. Add it in Settings → Integrations → HPUB, or choose local Marker.',
+          );
+        }
         unlisten = await listen<{ jobId: string; line: string }>('hpub-progress', (ev) => {
           if (ev.payload.jobId !== book.hash) return;
           const m = STAGE_RE.exec(ev.payload.line);
@@ -233,6 +244,8 @@ class ExtractionQueue {
           llmApiKey: llmKey,
           llmBaseUrl: aiSettings?.openrouterBaseUrl ?? '',
           llmModel: aiSettings?.openrouterModel ?? '',
+          extractor,
+          glmOcrApiKey,
         });
         // Watchdog kills arrive as a structured result ({status:'error',
         // stage:'watchdog'}), not a throw — result.detail is persisted

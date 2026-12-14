@@ -7,6 +7,18 @@ vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (key: string) => key,
 }));
 
+vi.hoisted(() => {
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      clear: () => values.clear(),
+    },
+    configurable: true,
+  });
+});
+
 const useEnvMock = vi.fn();
 vi.mock('@/context/EnvContext', () => ({
   useEnv: () => useEnvMock(),
@@ -33,6 +45,10 @@ beforeEach(() => {
   useEnvMock.mockReturnValue({ appService: { isOnlineCatalogsAccessible: true } });
 });
 
+const openMoreWays = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'More ways to import' }));
+};
+
 afterEach(() => {
   cleanup();
   document.body.innerHTML = '';
@@ -40,10 +56,18 @@ afterEach(() => {
 });
 
 describe('ImportMenuPopup', () => {
-  it('shows the same always-available options as the library header menu', () => {
+  it('keeps Local File primary and other sources under a disclosure', () => {
     renderPopup();
 
     expect(screen.getByRole('menuitem', { name: 'From Local File' })).toBeTruthy();
+    const disclosure = screen
+      .getByText('More ways to import')
+      .closest('details') as HTMLDetailsElement;
+    expect(disclosure.open).toBe(false);
+
+    openMoreWays();
+
+    expect(disclosure.open).toBe(true);
     expect(screen.getByRole('menuitem', { name: 'From Feed URL' })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: 'Online Library' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: 'From Directory' })).toBeNull();
@@ -55,6 +79,7 @@ describe('ImportMenuPopup', () => {
     const onImportBookFromUrl = vi.fn();
     const { onClose } = renderPopup({ onImportBooksFromDirectory, onImportBookFromUrl });
 
+    openMoreWays();
     fireEvent.click(screen.getByRole('menuitem', { name: 'From Directory' }));
     expect(onImportBooksFromDirectory).toHaveBeenCalledTimes(1);
 
@@ -67,6 +92,7 @@ describe('ImportMenuPopup', () => {
     useEnvMock.mockReturnValue({ appService: { isOnlineCatalogsAccessible: false } });
     renderPopup();
 
+    openMoreWays();
     expect(screen.getByRole('menuitem', { name: 'OPDS Catalogs' })).toBeTruthy();
   });
 

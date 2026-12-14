@@ -49,23 +49,32 @@ export const isNarrationSpeakMode = (bookKey: string): boolean =>
  * span (monospace-ish approximation — the downstream fuzzy matcher absorbs
  * the error). Returns null when the click wasn't on text.
  */
-export const wordAtClick = (event: MouseEvent): string | null => {
+export const wordAtClick = (event: MouseEvent): { word: string; context: string } | null => {
   const target = event.target as HTMLElement | null;
   const span = target?.closest('.textLayer span') as HTMLElement | null;
   if (!span) return null;
   const text = span.textContent ?? '';
   const words = text.split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
-  if (words.length === 1) return words[0]!;
-  const rect = span.getBoundingClientRect();
-  const fraction = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0;
-  // Walk words with their approximate char share of the span.
-  let acc = 0;
-  for (const word of words) {
-    acc += word.length + 1;
-    if (acc / (text.length + 1) >= fraction) return word;
+  let word: string;
+  if (words.length === 1) {
+    word = words[0]!;
+  } else {
+    const rect = span.getBoundingClientRect();
+    const fraction = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0;
+    let acc = 0;
+    word = words[words.length - 1]!;
+    for (const w of words) {
+      acc += w.length + 1;
+      if (acc / (text.length + 1) >= fraction) {
+        word = w;
+        break;
+      }
+    }
   }
-  return words[words.length - 1]!;
+  // Send the full span text as context so the resolver can match the unique
+  // phrase rather than the first occurrence of a single ambiguous word.
+  return { word, context: text };
 };
 
 /**
@@ -79,9 +88,12 @@ export const handleNarrationSpeakClick = (
   event: MouseEvent,
 ): void => {
   if (!isNarrationSpeakMode(bookKey)) return;
-  const word = wordAtClick(event);
-  if (!word) return;
+  const hit = wordAtClick(event);
+  if (!hit) return;
   event.preventDefault();
   event.stopPropagation();
-  window.postMessage({ type: 'narration-word-click', bookKey, page, word }, '*');
+  window.postMessage(
+    { type: 'narration-word-click', bookKey, page, word: hit.word, context: hit.context },
+    '*',
+  );
 };

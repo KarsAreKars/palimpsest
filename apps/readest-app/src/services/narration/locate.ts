@@ -21,7 +21,7 @@ const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
 export const findUnitAtOffset = (units: NarrationUnit[], offset: number): NarrationUnit | null => {
   let lo = 0;
   let hi = units.length - 1;
-  let best: NarrationUnit | null = null;
+  const best: NarrationUnit | null = null;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     const u = units[mid]!;
@@ -49,12 +49,75 @@ export const unitsForPage = (units: NarrationUnit[], page: number): NarrationUni
  * wins; otherwise fall back to prefix/substring containment, then to the
  * token with the smallest edit distance within a threshold.
  */
+/**
+ * Match a multi-word context phrase inside a page's MD span. Returns the
+ * MD char offset of the first token of the best matching run, or null.
+ *
+ * A phrase of 2+ normalized tokens is far more likely to be unique on the
+ * page than a single word, which is what fixes the "first occurrence wins"
+ * bug: clicking "player" on line 20 no longer resolves to "player" on line 5
+ * when the surrounding words disambiguate.
+ */
+const locateContextInSpan = (
+  md: string,
+  spanStart: number,
+  spanEnd: number,
+  context: string,
+  clickedWord: string,
+): number | null => {
+  const contextTokens = context.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  if (contextTokens.length < 2) return null;
+  const target = norm(clickedWord);
+  const span = md.slice(spanStart, spanEnd);
+  const tokenRe = /[a-zA-Z0-9]+/g;
+  const tokens: { offset: number; norm: string }[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(span)) !== null) {
+    const n = m[0].toLowerCase();
+    if (n) tokens.push({ offset: spanStart + m.index, norm: n });
+  }
+  if (tokens.length < 2) return null;
+  const windowLen = Math.min(contextTokens.length, tokens.length);
+  const tryMatch = (allowFuzzy: boolean): number | null => {
+    for (let i = 0; i + windowLen <= tokens.length; i++) {
+      let mismatches = 0;
+      let clickedIdx = -1;
+      for (let j = 0; j < windowLen; j++) {
+        const tok = tokens[i + j]!.norm;
+        if (tok === target) clickedIdx = i + j;
+        if (tok !== contextTokens[j]) {
+          mismatches++;
+          if (!allowFuzzy && mismatches > 0) break;
+          if (allowFuzzy && mismatches > 1) break;
+        }
+      }
+      const ok = allowFuzzy ? mismatches <= 1 : mismatches === 0;
+      if (ok) {
+        // Return the clicked word's offset within the matched phrase,
+        // falling back to the phrase start when the word wasn't found.
+        return clickedIdx >= 0 ? tokens[clickedIdx]!.offset : tokens[i]!.offset;
+      }
+    }
+    return null;
+  };
+  return tryMatch(false) ?? tryMatch(true);
+};
+
 export const locateWordInSpan = (
   md: string,
   spanStart: number,
   spanEnd: number,
   clickedWord: string,
+  context?: string,
 ): number | null => {
+  // When a multi-word context is available (from a selection or a click's
+  // surrounding span text), match the full phrase first — it is far more
+  // unique than a single word and prevents the "first occurrence wins" bug.
+  if (context) {
+    const ctxOffset = locateContextInSpan(md, spanStart, spanEnd, context, clickedWord);
+    if (ctxOffset !== null) return ctxOffset;
+  }
+
   const target = norm(clickedWord);
   if (!target) return null;
 
@@ -124,10 +187,11 @@ export const resolveClickToUnit = (
   units: NarrationUnit[],
   page: number,
   clickedWord: string,
+  context?: string,
 ): ClickResolution | null => {
   const span = manifest.alignment.find((p) => p.page === page);
   if (!span || span.md_char_start === null || span.md_char_end === null) return null;
-  const mdOffset = locateWordInSpan(md, span.md_char_start, span.md_char_end, clickedWord);
+  const mdOffset = locateWordInSpan(md, span.md_char_start, span.md_char_end, clickedWord, context);
   if (mdOffset === null) return null;
   const unit = findUnitAtOffset(units, mdOffset);
   return unit ? { unit, mdOffset } : null;

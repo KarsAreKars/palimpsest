@@ -76,7 +76,11 @@ export class NarrationController extends EventTarget {
     );
     // Transport UI reconciles play/pause on the next frame, not on a poll.
     this.#player.addEventListener('state-change', (e) => {
-      this.dispatchEvent(new CustomEvent('state-change', { detail: (e as CustomEvent).detail }));
+      const detail = (e as CustomEvent<{ state?: string }>).detail;
+      this.dispatchEvent(new CustomEvent('state-change', { detail }));
+      // Circuit-breaker stops never call controller.stop(); emit the same
+      // cleanup event for both explicit and internal transitions.
+      if (detail?.state === 'stopped') this.dispatchEvent(new CustomEvent('stopped'));
     });
   }
 
@@ -161,7 +165,7 @@ export class NarrationController extends EventTarget {
     } else if (settings.provider === 'qwen-local') {
       // Local Qwen3-TTS server (A9): probe /health, fall back to Edge when
       // the user hasn't started the server — never leave the book voiceless.
-      const q = new NarrationQwenProvider();
+      const q = new NarrationQwenProvider({ baseUrl: settings.qwenBaseUrl || undefined });
       const ok = await q.init().catch(() => false);
       if (ok) {
         provider = q;
@@ -273,8 +277,8 @@ export class NarrationController extends EventTarget {
    * reading AT THAT WORD — the entry utterance is the sentence fragment from
    * the clicked word onward, then playback streams forward whole-unit.
    */
-  async startFromWord(page: number, clickedWord: string): Promise<boolean> {
-    const hit = resolveClickToUnit(this.md, this.manifest, this.units, page, clickedWord);
+  async startFromWord(page: number, clickedWord: string, context?: string): Promise<boolean> {
+    const hit = resolveClickToUnit(this.md, this.manifest, this.units, page, clickedWord, context);
     if (!hit) return false;
     const { unit, mdOffset } = hit;
 
@@ -342,6 +346,5 @@ export class NarrationController extends EventTarget {
 
   stop(): void {
     this.#player.stop();
-    this.dispatchEvent(new CustomEvent('stopped'));
   }
 }

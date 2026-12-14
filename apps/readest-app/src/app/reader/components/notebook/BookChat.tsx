@@ -27,12 +27,44 @@ interface ChatMessage {
   id: string;
   role: 'user' | 'professor' | 'error';
   text: string;
+  /** When the turn was sent/received; kept so a restored chat reads as history. */
+  at?: number;
 }
 
 interface BookSource {
   md: string;
   manifest: HpubManifest;
 }
+
+/**
+ * Chat history lives in the book's own folder (`books/<hash>/chat.json`),
+ * next to notes and progress — so it survives cache wipes, reinstalls and
+ * the kill→wipe→install delivery loop. localStorage is only the instant-open
+ * cache; any older localStorage-only history is migrated into the file on
+ * first load so nothing written before this change is lost.
+ */
+const CHAT_FILE = 'chat.json';
+const CHAT_CACHE_PREFIX = 'palimpsest-book-chat:';
+const MAX_SAVED_MESSAGES = 200;
+
+const parseMessages = (raw: string | null | undefined): ChatMessage[] => {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (m): m is ChatMessage =>
+        !!m && typeof m === 'object' && typeof m.id === 'string' && typeof m.text === 'string',
+    );
+  } catch {
+    return [];
+  }
+};
+
+/** Ids must be unique across sessions, not just within one mount: a remount
+ *  used to restart at `u-1` and collide with restored history. */
+const newId = (prefix: 'u' | 'p' | 'e'): string =>
+  `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 export const BookChatText: React.FC<{ text: string }> = ({ text }) => (
   <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
@@ -48,26 +80,108 @@ const BookChat: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const { appService } = useEnv();
   const getBookData = useBookDataStore((s) => s.getBookData);
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(`palimpsest-book-chat:${bookKey}`) ?? '[]');
-    } catch {
-      return [];
-    }
+    // Instant open from cache; the authoritative file load below reconciles.
+    return parseMessages(localStorage.getItem(`${CHAT_CACHE_PREFIX}${bookKey}`));
   });
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const sourceRef = useRef<Promise<BookSource> | null>(null);
   const requestRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const idRef = useRef(0);
+  const loadedRef = useRef(false);
+  const hydratedRef = useRef(false);
+  const latestMessagesRef = useRef(messages);
+  latestMessagesRef.current = messages;
 
+  // Authoritative load: read the book folder, merge with the cache (newest
+  // wins per message id), and write the merged history back so the cache and
+  // the file converge. Runs once per mount.
+  useEffect(() => {
+    if (loadedRef.current) return;
+    loadedRef.current = true;
+    let alive = true;
+    const book = getBookData(bookKey)?.book;
+    const dir = book ? getDir(book) : null;
+    const cached = parseMessages(localStorage.getItem(`${CHAT_CACHE_PREFIX}${bookKey}`));
+    void (async () => {
+      if (!appService || !dir) {
+        hydratedRef.current = true;
+        return;
+      }
+      try {
+        const raw = await appService.readFile(`${dir}/${CHAT_FILE}`, 'Books', 'text');
+        const fromFile = parseMessages(asText(raw));
+        if (!alive) return;
+        // Merge against the live state: the user may have sent messages while
+        // the authoritative file was still being read.
+        setMessages((current) => {
+          const byId = new Map<string, ChatMessage>();
+          for (const m of [...fromFile, ...cached, ...current]) byId.set(m.id, m);
+          return [...byId.values()].slice(-MAX_SAVED_MESSAGES);
+        });
+      } catch {
+        // No chat file yet (first ever chat, or import still running) — the
+        // cache stands on its own until the first save creates the file.
+      } finally {
+        if (alive) hydratedRef.current = true;
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [appService, bookKey, getBookData]);
+
+  // Persist: cache immediately for instant reopen; debounce the file write so
+  // a fast conversation does not hammer disk on every keystroke-level update.
   useEffect(() => {
     try {
-      localStorage.setItem(`palimpsest-book-chat:${bookKey}`, JSON.stringify(messages.slice(-60)));
+      localStorage.setItem(
+        `${CHAT_CACHE_PREFIX}${bookKey}`,
+        JSON.stringify(messages.slice(-MAX_SAVED_MESSAGES)),
+      );
     } catch {
       // Private-mode storage failures must not break reading or chat.
     }
-  }, [bookKey, messages]);
+    const book = getBookData(bookKey)?.book;
+    const dir = book ? getDir(book) : null;
+    if (!appService || !dir || !hydratedRef.current) return;
+    const handle = window.setTimeout(() => {
+      void appService
+        .writeFile(
+          `${dir}/${CHAT_FILE}`,
+          'Books',
+          JSON.stringify(messages.slice(-MAX_SAVED_MESSAGES)),
+        )
+        .catch(() => {
+          // Disk failures are non-fatal: the cache still holds this session.
+        });
+    }, 400);
+    return () => window.clearTimeout(handle);
+  }, [appService, bookKey, getBookData, messages]);
+
+  // Flush the latest turns on unmount/page hide, but only after hydration;
+  // otherwise an early close could overwrite the authoritative file with an
+  // empty pre-hydration snapshot.
+  useEffect(() => {
+    const flush = () => {
+      if (!hydratedRef.current || !appService) return;
+      const book = getBookData(bookKey)?.book;
+      const dir = book ? getDir(book) : null;
+      if (!dir) return;
+      void appService
+        .writeFile(
+          `${dir}/${CHAT_FILE}`,
+          'Books',
+          JSON.stringify(latestMessagesRef.current.slice(-MAX_SAVED_MESSAGES)),
+        )
+        .catch(() => undefined);
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      flush();
+      window.removeEventListener('pagehide', flush);
+    };
+  }, [appService, bookKey, getBookData]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -106,7 +220,7 @@ const BookChat: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     setBusy(true);
     setMessages((current) => [
       ...current,
-      { id: `u-${++idRef.current}`, role: 'user', text: question },
+      { id: newId('u'), role: 'user', text: question, at: Date.now() },
     ]);
     try {
       const source = await loadSource();
@@ -129,7 +243,7 @@ const BookChat: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       if (request !== requestRef.current) return;
       setMessages((current) => [
         ...current,
-        { id: `p-${++idRef.current}`, role: 'professor', text: answer },
+        { id: newId('p'), role: 'professor', text: answer, at: Date.now() },
       ]);
     } catch (error) {
       if (request !== requestRef.current) return;
@@ -139,8 +253,9 @@ const BookChat: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       setMessages((current) => [
         ...current,
         {
-          id: `e-${++idRef.current}`,
+          id: newId('e'),
           role: 'error',
+          at: Date.now(),
           text: preparing
             ? _(
                 "This book's text is still being prepared. Try again once it has finished importing.",

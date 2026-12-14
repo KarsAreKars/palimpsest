@@ -25,6 +25,8 @@ export interface NarrationSettingsState {
   elevenlabsVoiceId: string | null;
   /** Local Qwen3-TTS voice id (A9); null = server default (Vivian). */
   qwenVoiceId: string | null;
+  /** Optional loopback server origin; empty = http://127.0.0.1:8737. */
+  qwenBaseUrl: string;
   /** flash = low latency (default; click-to-speak wants speed), quality = long listens. */
   elevenlabsTier: ElevenLabsModelTier;
   fishAudioApiKey: string;
@@ -38,6 +40,7 @@ export interface NarrationSettingsState {
   setElevenlabsApiKey(key: string): void;
   setElevenlabsVoiceId(id: string | null): void;
   setQwenVoiceId(id: string | null): void;
+  setQwenBaseUrl(baseUrl: string): void;
   setElevenlabsTier(tier: ElevenLabsModelTier): void;
   setFishAudioApiKey(key: string): void;
   setFishAudioVoiceId(id: string | null): void;
@@ -83,6 +86,7 @@ export const useNarrationSettings = create<NarrationSettingsState>()(
       elevenlabsApiKey: '',
       elevenlabsVoiceId: null,
       qwenVoiceId: null,
+      qwenBaseUrl: '',
       elevenlabsTier: 'flash',
       fishAudioApiKey: '',
       fishAudioVoiceId: null,
@@ -94,6 +98,7 @@ export const useNarrationSettings = create<NarrationSettingsState>()(
       setElevenlabsApiKey: (elevenlabsApiKey) => set({ elevenlabsApiKey }),
       setElevenlabsVoiceId: (elevenlabsVoiceId) => set({ elevenlabsVoiceId }),
       setQwenVoiceId: (qwenVoiceId) => set({ qwenVoiceId }),
+      setQwenBaseUrl: (qwenBaseUrl) => set({ qwenBaseUrl }),
       setElevenlabsTier: (elevenlabsTier) => set({ elevenlabsTier }),
       setFishAudioApiKey: (fishAudioApiKey) => set({ fishAudioApiKey }),
       setFishAudioVoiceId: (fishAudioVoiceId) => set({ fishAudioVoiceId }),

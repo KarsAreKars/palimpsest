@@ -36,6 +36,13 @@ describe('book chat math normalization', () => {
     expect(normalizeBookChatMath(text)).toBe(text);
   });
 
+  test('does not rewrite parentheses inside valid math spans', () => {
+    const display = 'The bound is $$\n(1-\\varepsilon)^m \\leq e^{-\\varepsilon m}.\n$$';
+    const inline = 'The bound is $(1-\\varepsilon)^m$ here.';
+    expect(normalizeBookChatMath(display)).toBe(display);
+    expect(normalizeBookChatMath(inline)).toBe(inline);
+  });
+
   test('repairs a single opening delimiter with a double closing delimiter', () => {
     expect(normalizeBookChatMath('Accuracy $\\epsilon$$.')).toBe('Accuracy $\\epsilon$.');
   });

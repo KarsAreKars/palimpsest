@@ -21,7 +21,7 @@ interface TTSControlProps {
 const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
   const _ = useTranslation();
   const { safeAreaInsets } = useThemeStore();
-  const { getViewSettings } = useReaderStore();
+  const { getViewSettings, getView } = useReaderStore();
 
   const [showPlayerSheet, setShowPlayerSheet] = useState(false);
   const backButtonTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -34,10 +34,27 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
   });
   // Palimpsest: loads the book's narration session (when its text layer
   // exists) and registers it for the speak/click/keyboard wiring above.
-  useNarration({ bookKey });
+  const narration = useNarration({ bookKey });
 
   const downloads = useTTSDownloads(bookKey, tts.getController, showPlayerSheet);
   const activeSectionIndex = useBookProgress(bookKey)?.index ?? null;
+  const renderedContents = getView(bookKey)?.renderer?.getContents?.() ?? [];
+  const narratorIsOnScreen =
+    narration.narratorPage !== null &&
+    renderedContents.some((content) => content.index === narration.narratorPage! - 1);
+  // A spread can show two pages at once. Do not compare only against the
+  // spread's first index: on the right-hand page that leaves the plate stuck
+  // visible even after the user manually returns to the narrator.
+  const showNarrationReturn = narration.narratorPage !== null && !narratorIsOnScreen;
+  const showReturnButton = tts.showBackToCurrentTTSLocation || showNarrationReturn;
+  if (narration.narratorPage !== null) {
+    console.info('narration: return-check', {
+      narratorPage: narration.narratorPage,
+      visiblePage: narration.visiblePage,
+      progressIndex: activeSectionIndex,
+      showNarrationReturn,
+    });
+  }
 
   const viewSettings = getViewSettings(bookKey);
   const isEink = viewSettings?.isEink ?? false;
@@ -53,7 +70,7 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
   const miniPlayerVisible = useMiniPlayerAutoHide(bookKey, playerStyle, miniPlayerMounted);
 
   useEffect(() => {
-    if (tts.showBackToCurrentTTSLocation) {
+    if (showReturnButton) {
       setShouldMountBackButton(true);
       const fadeInTimeout = setTimeout(() => {
         setIsBackButtonVisible(true);
@@ -69,7 +86,7 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
       }, 300);
       return;
     }
-  }, [tts.showBackToCurrentTTSLocation]);
+  }, [showReturnButton]);
 
   const handleExpand = () => {
     // The mini player mounts as soon as the session starts; the full sheet
@@ -98,7 +115,9 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
           }}
         >
           <button
-            onClick={tts.handleBackToCurrentTTSLocation}
+            onClick={
+              showNarrationReturn ? narration.jumpToNarration : tts.handleBackToCurrentTTSLocation
+            }
             className={clsx(
               // a floating catalogue plate, not a pill: hairline frame,
               // lift shadow, typed label in the stamp of the reader.
@@ -106,7 +125,9 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
               safeAreaInsets?.top ? 'h-11' : 'h-9',
             )}
           >
-            {_('Back to Read Aloud')}
+            {showNarrationReturn
+              ? _('Back to narration · page {{page}}', { page: narration.narratorPage })
+              : _('Back to Read Aloud')}
           </button>
         </div>
       )}

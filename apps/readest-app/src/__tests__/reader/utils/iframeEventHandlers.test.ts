@@ -1,5 +1,7 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 
+vi.mock('@/services/narration/speakMode', () => ({ getNarration: vi.fn() }));
+
 // The handlers keep module-level state (last click time, long-hold timer,
 // mouse-button state), so each test re-imports the module fresh.
 const importHandlers = () => import('@/app/reader/utils/iframeEventHandlers');
@@ -484,5 +486,85 @@ describe('iframeEventHandlers touch forwarding', () => {
       .map((call: unknown[]) => call[0] as { type: string; screenX?: number })
       .filter((message: { type: string }) => message.type === 'iframe-single-click');
     expect(singleClicks).toEqual([expect.objectContaining({ screenX: 210 })]);
+  });
+});
+
+describe('narration shift+arrow handling', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  const keyEvent = (key: string, shiftKey: boolean): KeyboardEvent =>
+    ({
+      key,
+      code: key,
+      shiftKey,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      repeat: false,
+      target: null,
+      preventDefault: vi.fn(),
+      stopImmediatePropagation: vi.fn(),
+      getModifierState: vi.fn(() => false),
+    }) as unknown as KeyboardEvent;
+
+  test('Shift+ArrowRight suppresses native pagination and forwards once', async () => {
+    const next = vi.fn();
+    const { getNarration } = await import('@/services/narration/speakMode');
+    vi.mocked(getNarration).mockReturnValue({
+      controller: { active: true, next, prev: vi.fn() },
+      speakMode: true,
+    } as never);
+    const { handleKeydown } = await importHandlers();
+    const event = keyEvent('ArrowRight', true);
+    const postSpy = vi.spyOn(window, 'postMessage');
+    handleKeydown('book-1', event);
+    // The iframe does not skip narration itself; the central handler owns
+    // that action. Exactly one forwarded key reaches it.
+    expect(next).not.toHaveBeenCalled();
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(event.stopImmediatePropagation).toHaveBeenCalledOnce();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'iframe-keydown', key: 'ArrowRight', shiftKey: true }),
+      '*',
+    );
+  });
+
+  test('Shift+Arrow with an active selection is left to native selection handling', async () => {
+    const { getNarration } = await import('@/services/narration/speakMode');
+    vi.mocked(getNarration).mockReturnValue({
+      controller: { active: true, next: vi.fn(), prev: vi.fn() },
+      speakMode: true,
+    } as never);
+    const { handleKeydown } = await importHandlers();
+    const event = keyEvent('ArrowRight', true);
+    Object.defineProperty(event, 'currentTarget', {
+      value: { getSelection: () => ({ isCollapsed: false }) },
+    });
+    const postSpy = vi.spyOn(window, 'postMessage');
+    handleKeydown('book-1', event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(event.stopImmediatePropagation).not.toHaveBeenCalled();
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'iframe-keydown', key: 'ArrowRight', shiftKey: true }),
+      '*',
+    );
+  });
+
+  test('Shift+Arrow with no active narration still reaches the page-turn path', async () => {
+    const { getNarration } = await import('@/services/narration/speakMode');
+    vi.mocked(getNarration).mockReturnValue(undefined);
+    const { handleKeydown } = await importHandlers();
+    const postSpy = vi.spyOn(window, 'postMessage');
+    handleKeydown('book-1', keyEvent('ArrowRight', true));
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'iframe-keydown', key: 'ArrowRight', shiftKey: true }),
+      '*',
+    );
   });
 });

@@ -106,11 +106,11 @@ const BookItem: React.FC<BookItemProps> = ({
     if (book.format !== 'PDF' || !extractionStatus || extractionStatus.status === 'ok') return null;
     if (extractionStatus.status === 'running') {
       const label = extractionStatus.stage
-        ? _('Converting ({{stage}}/6): {{detail}}', {
+        ? _('Preparing this PDF to read, listen, and ask questions ({{stage}}/6): {{detail}}', {
             stage: extractionStatus.stage,
             detail: extractionStatus.stageDetail ?? '',
           })
-        : _('Queued for conversion…');
+        : _('Queued to prepare this PDF for reading, listening, and questions…');
       return { tone: 'running' as const, label, detail: '' };
     }
     if (extractionStatus.status === 'rejected') {

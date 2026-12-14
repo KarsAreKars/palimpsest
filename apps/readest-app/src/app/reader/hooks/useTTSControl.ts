@@ -866,10 +866,17 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       // from the matched word onward.
       const selectionIndex = typeof index === 'number' ? index : null;
       const selectionPage = (selectionIndex ?? getBookProgress(bookKey)?.index ?? 0) + 1;
-      const firstWord = (range as Range | undefined)?.toString().trim().split(/\s+/)[0];
+      const selectionText = (range as Range | undefined)?.toString().trim() ?? '';
+      const selectionWords = selectionText.split(/\s+/).filter(Boolean);
+      const firstWord = selectionWords[0];
+      // A multi-word context phrase is far more unique on the page than a
+      // single word — this prevents the "first occurrence wins" bug where
+      // clicking a word that appears earlier on the page starts narration
+      // there instead of at the selection.
+      const context = selectionWords.slice(0, 8).join(' ');
       if (firstWord) {
         const started = await narration.controller
-          .startFromWord(selectionPage, firstWord)
+          .startFromWord(selectionPage, firstWord, context)
           .catch(() => false);
         if (started) return;
         // Unresolvable word (no page span / no plausible match): fall through

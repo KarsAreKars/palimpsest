@@ -73,12 +73,53 @@ const ensureStyle = (doc: Document): void => {
   if (doc.getElementById(STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
-  style.textContent = `.${HIGHLIGHT_CLASS} { background: rgba(255, 213, 79, 0.45); border-radius: 2px; }`;
+  // A quiet stamp-colored underline instead of a highlighter-yellow block.
+  // It adds no layout boxes, so PDF.js absolute-positioned spans do not move.
+  style.textContent = `.${HIGHLIGHT_CLASS} { background: linear-gradient(transparent 82%, rgba(140, 59, 34, 0.16) 82%); box-shadow: inset 0 -1px 0 #8C3B22; border-radius: 1px; }`;
   doc.head.appendChild(style);
 };
 
+interface HighlightWatch {
+  observer: MutationObserver;
+  frame: number | null;
+}
+const watchers = new WeakMap<Document, HighlightWatch>();
+
 export const clearUnitHighlight = (doc: Document): void => {
   doc.querySelectorAll(`.${HIGHLIGHT_CLASS}`).forEach((el) => el.classList.remove(HIGHLIGHT_CLASS));
+};
+
+/** Stop re-applying the spoken underline and remove it from this document. */
+export const stopUnitHighlightWatch = (doc: Document): void => {
+  const existing = watchers.get(doc);
+  if (existing?.frame !== null && existing?.frame !== undefined) {
+    cancelAnimationFrame(existing.frame);
+  }
+  existing?.observer.disconnect();
+  watchers.delete(doc);
+  clearUnitHighlight(doc);
+};
+
+/** Apply the spoken underline and keep it alive across zooms and PDF.js
+ *  page/text-layer rebuilds. Only child-list changes are observed, so the
+ *  class updates made by the highlighter itself cannot cause a loop. */
+export const watchUnitHighlight = (doc: Document, unitText: string): void => {
+  stopUnitHighlightWatch(doc);
+  const state: HighlightWatch = { observer: null as unknown as MutationObserver, frame: null };
+  const render = () => {
+    state.frame = null;
+    // A stop/replacement invalidates this closure even if it was already
+    // queued before the observer disconnected.
+    if (watchers.get(doc) !== state) return;
+    applyUnitHighlight(doc, unitText);
+  };
+  state.observer = new MutationObserver(() => {
+    if (state.frame !== null) return;
+    state.frame = requestAnimationFrame(render);
+  });
+  watchers.set(doc, state);
+  render();
+  state.observer.observe(doc.documentElement, { childList: true, subtree: true });
 };
 
 /**

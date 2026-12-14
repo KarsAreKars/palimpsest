@@ -1,27 +1,36 @@
 #!/usr/bin/env python3
 """Palimpsest extraction sidecar: digital-born PDF -> .hpub dual-layer package.
 
-Pipeline (master plan §3):
-  1. Text-layer coverage check (pypdfium2). Scanned/image-only PDFs are
-     REJECTED — no OCR path (hard constraint #1).
-  2. Marker extraction (math-aware, formula OCR -> LaTeX) via one
-     build_document pass rendered to both Markdown and JSON.
+Pipeline (master plan §3 + HPUB 2.0 T1–T3):
+  1. Text-layer coverage report (telemetry). No-text pages route per page:
+     local OCR rescue (T3) or the explicitly selected hosted GLM-OCR lane.
+     A local backend without llama-server rejects loudly with the install
+     hint (K4/P22); the hosted lane uses the user's Z.ai credential.
+  2. Marker extraction (math-aware, formula OCR -> LaTeX) by default, or
+     physical-PDF chunks through the selectable hosted GLM-OCR adapter.
+     Fast path: the VLM runs only on flagged pages, in D1-watchdog batches
+     (per-batch client timeout, fresh-connection retry, visible
+     degradation); long books run the full lane in 200-page chunks (K5).
   3. manifest.json: page <-> MD char-span alignment (shingle anchoring,
      proven 94% mean containment on the phase-0 worst case) + per-block
-     bboxes from Marker's JSON tree.
+     bboxes from Marker's JSON tree. Every span carries provenance
+     (pdftext/vlm/ocr/epub) + confidence (I3).
   4. Quality gate: token containment per page (mean >= 0.90, min >= 0.70).
      Failure = failed import, not a degraded book (hard constraint #2).
   5. Package: --out-dir writes unpacked artifacts; --out-hpub writes the zip.
 
 Stdout protocol: progress lines to stderr; the LAST stdout line is a JSON
-result object. Exit codes: 0 ok · 2 scanned rejection · 3 quality gate · 1 error.
+result object. Exit codes: 0 ok · 2 ocr backend unavailable · 3 quality gate /
+font_lie / empty extraction · 1 error.
 
-Requires the marker-pdf environment (marker 2.x, pypdfium2, pdftext).
+Requires the marker-pdf environment (marker 2.x, pypdfium2, pdftext,
+surya-ocr, llama-server for OCR/VLM pages).
 """
 import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -183,34 +192,24 @@ def despace_page_text(text: str) -> tuple[str, bool]:
     return " ".join(out), True
 
 
-def coverage_check(page_texts: list[str]) -> None:
+def coverage_report(page_texts: list[str], allow_scanned: bool = False) -> None:
+    """No-text pages route to local OCR rescue, the VLM lane, or the
+    explicitly selected hosted GLM-OCR lane instead of killing the book."""
     no_text = sum(1 for t in page_texts if _text_layer_chars(t) < MIN_PAGE_TEXT_CHARS)
     fraction = no_text / max(len(page_texts), 1)
     log(f"coverage: {no_text}/{len(page_texts)} no-text pages ({fraction:.0%})")
-    if fraction > MAX_NOTEXT_FRACTION:
-        emit(
-            {
-                "status": "rejected",
-                "reason": "scanned",
-                "detail": (
-                    f"{no_text}/{len(page_texts)} pages have no text layer. "
-                    "OCR is too lossy for our AI features — find the digital PDF."
-                ),
-                "no_text_pages": no_text,
-                "page_count": len(page_texts),
-            },
-            2,
-        )
+    if allow_scanned:
+        log("coverage: scanned pages admitted to the explicit hosted OCR lane")
 
 
 
-def ensure_llama_cpp() -> None:
-    """surya2's OCR backend shells out to llama-server. GUI apps on macOS get
-    a bare launchd PATH (no /opt/homebrew/bin), so resolve the binary
-    explicitly. Must run BEFORE marker imports surya — pydantic settings bind
-    env vars at import time."""
-    if os.environ.get("LLAMA_CPP_BINARY"):
-        return
+def _llama_server_binary() -> str | None:
+    """Resolve the llama-server binary the surya OCR/VLM backend shells out
+    to. GUI apps on macOS get a bare launchd PATH (no /opt/homebrew/bin), so
+    look in the standard install locations explicitly."""
+    env_bin = os.environ.get("LLAMA_CPP_BINARY")
+    if env_bin and Path(env_bin).exists():
+        return env_bin
     from shutil import which
 
     for cand in (
@@ -219,15 +218,53 @@ def ensure_llama_cpp() -> None:
         "/usr/local/bin/llama-server",
     ):
         if cand and Path(cand).exists():
-            os.environ["LLAMA_CPP_BINARY"] = cand
-            log(f"llama-server resolved: {cand}")
-            # Decode-throughput sweet spot measured on math-dense slices
-            # (2026-09-05): 8 slots (surya default) → 3.8 s/page; 32 → 2.9;
-            # 64 no better. Must be set BEFORE marker imports surya (pydantic
-            # binds env at import). Explicit env always wins.
-            os.environ.setdefault("SURYA_INFERENCE_PARALLEL", "32")
-            return
+            return cand
+    return None
+
+
+def ensure_llama_cpp() -> None:
+    """surya2's OCR backend shells out to llama-server; bind LLAMA_CPP_BINARY
+    (and the decode-parallel default) BEFORE marker imports surya — pydantic
+    settings bind env vars at import time. Must run before the first surya
+    import in this process."""
+    if os.environ.get("LLAMA_CPP_BINARY"):
+        return
+    cand = _llama_server_binary()
+    if cand:
+        os.environ["LLAMA_CPP_BINARY"] = cand
+        log(f"llama-server resolved: {cand}")
+        # Decode-throughput sweet spot measured on math-dense slices
+        # (2026-09-05): 8 slots (surya default) → 3.8 s/page; 32 → 2.9;
+        # 64 no better. Must be set BEFORE marker imports surya (pydantic
+        # binds env at import). Explicit env always wins.
+        os.environ.setdefault("SURYA_INFERENCE_PARALLEL", "32")
+        return
     log("llama-server NOT found — surya's llamacpp backend will fail (brew install llama.cpp)")
+
+
+def require_ocr_backend() -> None:
+    """K4/P22: a book whose pages need OCR rescue, on a machine without
+    llama-server, rejects loudly with the install hint — never a silent
+    degradation, never a generic 'scanned' death. No-op when the binary
+    resolves (the common case pays zero)."""
+    if _llama_server_binary() is not None:
+        return
+    emit(
+        {
+            "status": "rejected",
+            "reason": "ocr_unavailable",
+            "detail": (
+                "This book has pages with no text layer (scanned), and OCR "
+                "rescue needs llama-server, which was not found on this "
+                "machine. Install it: macOS: brew install llama.cpp · Linux: "
+                "brew install llama.cpp or download from "
+                "https://github.com/ggml-org/llama.cpp/releases — or set "
+                "LLAMA_CPP_BINARY to the binary path."
+            ),
+        },
+        2,
+    )
+
 
 
 # ─── 2. marker extraction ────────────────────────────────────────────────────
@@ -562,18 +599,24 @@ def splice_witnesses(
     page_texts: list[str],
     provider_parts: dict[int, str],
     default_src: str = "pdftext",
+    *,
+    ocr_parts: dict[int, str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """R2 multi-witness: per-page scoring text + witness identity. Pages the
     router sent to the VLM lane are scored against the provider text (the
     md the VLM lane spliced for that page) — never the lying page text,
-    which would zero a recovered book's anchor score. Other pages score
-    against the text layer (pdftext, or epub in the fusion lane)."""
+    which would zero a recovered book's anchor score. Pages served by OCR
+    rescue (T3.1) score against the OCR text, provenance 'ocr'. Other pages
+    score against the text layer (pdftext, or epub in the fusion lane)."""
     texts: list[str] = []
     src: list[str] = []
     for i in range(n_pages):
         if i in provider_parts:
             texts.append(provider_parts[i])
             src.append("vlm")
+        elif ocr_parts is not None and i in ocr_parts:
+            texts.append(ocr_parts[i])
+            src.append("ocr")
         else:
             texts.append(page_texts[i])
             src.append(default_src)
@@ -816,21 +859,30 @@ def hybrid_marker_extract(
     pdf_path: str,
     n_pages: int,
     flagged: list[int],
-    low_text: set[int],
     raw_pages: list[dict],
     cache_dir: Path | None = None,
-) -> tuple[str, dict, dict, dict]:
-    """Marker on flagged pages only; pdftext prose for the rest. Returns the
-    same (md_text, tree, images) triple as marker_extract, plus splice_parts:
+    ocr_parts: dict[int, str] | None = None,
+) -> tuple[str, dict, dict, dict, set[int], set[int]]:
+    """Marker on flagged pages only (in D1-watchdog batches); pdftext prose
+    for the rest; OCR-rescue text for pages T3.1 served. Returns the same
+    (md_text, tree, images) triple as marker_extract, plus splice_parts:
     {0-based page: the md text spliced for that page} — exact by construction
-    (r2 steal #1). VLM-lane pages are the R2 witness; the whole map is the I3
-    provenance span source."""
+    (r2 steal #1) — plus vlm_pages (pages the VLM lane actually served; a
+    twice-failed batch's pages are NOT in it — they degraded to pdftext
+    upstream, with the set returned as `degraded` for the visible record).
+    VLM-lane pages are the R2 witness; the whole map is the I3 provenance
+    span source."""
     from fusion import pdf_geometry_tree
     from marker.renderers.markdown import Markdownify
 
-    md_flagged, tree_flagged, images = marker_extract(
-        pdf_path, cache_dir=cache_dir, page_range=flagged
-    )
+    ocr_parts = ocr_parts or {}
+    if flagged:
+        _md_flagged, tree_flagged, images, vlm_pages, degraded = (
+            marker_extract_flagged_batched(pdf_path, flagged, cache_dir)
+        )
+    else:
+        # OCR-only splice (e.g. a small pure scan): no VLM pages at all.
+        tree_flagged, images, vlm_pages, degraded = {"children": []}, {}, set(), set()
     geo_tree = pdf_geometry_tree(pdf_path)
 
     # Marker keeps original page numbers in ids (/page/<n>/…) — index by that.
@@ -905,29 +957,14 @@ def hybrid_marker_extract(
             splice_parts[i] = part
             continue
         geo = geo_pages[i]
-        if i in low_text:
-            # Nearly-empty page we deliberately didn't VLM (edge matter):
-            # give the merged tree a Picture block so classify_pages calls
-            # it visual and the quality gate doesn't count its (empty) prose
-            # containment against us.
-            pb = geo["bbox"]
-            geo = {
-                **geo,
-                "children": [
-                    *(geo.get("children") or []),
-                    {
-                        "id": f"/page/{i}/Picture/0",
-                        "block_type": "Picture",
-                        "bbox": [
-                            pb[0] + 0.2 * (pb[2] - pb[0]),
-                            pb[1] + 0.2 * (pb[3] - pb[1]),
-                            pb[2] - 0.2 * (pb[2] - pb[0]),
-                            pb[3] - 0.2 * (pb[3] - pb[1]),
-                        ],
-                        "html": "",
-                    },
-                ],
-            }
+        if i in ocr_parts:
+            # T3.1: OCR-rescued page — the recognized text IS the page's
+            # content, provenance 'ocr' (witness + splice spans downstream).
+            part = ocr_parts[i].strip()
+            md_parts.append(part)
+            splice_parts[i] = part
+            merged_children.append(geo)
+            continue
         merged_children.append(geo)
         raw_page = raw_pages[i]
         page_h = (raw_page["bbox"][3] - raw_page["bbox"][1]) or 1
@@ -951,15 +988,52 @@ def hybrid_marker_extract(
     md_text = "\n\n".join(t for t in md_parts if t)
     tree = {"children": merged_children, "body_font_size": geo_tree.get("body_font_size", 10.0)}
     log(
-        f"fast path: VLM on {len(flagged)}/{n_pages} pages "
-        f"({len(flagged) / max(n_pages, 1):.0%}), {marginals_dropped} marginals dropped"
+        f"fast path: VLM on {len(vlm_pages)}/{n_pages} pages "
+        f"({len(vlm_pages) / max(n_pages, 1):.0%}), "
+        f"OCR rescue on {len(ocr_parts)} pages, "
+        f"{len(degraded)} pages degraded, {marginals_dropped} marginals dropped"
     )
-    return md_text, tree, images, splice_parts
+    return md_text, tree, images, splice_parts, vlm_pages, degraded
 
 
 # ─── 2c. chunked full-lane marker (K5) ──────────────────────────────────────
 
 MARKER_CHUNK_PAGES = 200  # king ruling K5: full-lane marker chunk size
+
+
+class _BatchTimeout(TimeoutError):
+    """A watched batch call produced no result within its client-side
+    deadline (the D1 wedge signature: alive process, silent log, 0% CPU)."""
+
+
+def _call_with_watchdog(fn, timeout_s: float, label: str):
+    """Run fn() under a hard client-side deadline (I1/D1). The call runs in a
+    daemon thread; if it hasn't finished within `timeout_s` we raise
+    _BatchTimeout and ABANDON the thread — Python threads can't be killed,
+    but a wedged marker/inference call sits in a releasing-the-GIL wait
+    (socket recv, server poll), so the caller can retry on a fresh connection
+    without waiting on the corpse. A thread that later wakes just fills a
+    garbage box; the process exits through daemon threads regardless."""
+    box: dict = {}
+
+    def _worker() -> None:
+        try:
+            box["result"] = fn()
+        except Exception as e:  # noqa: BLE001 — re-raised in the caller's thread
+            box["error"] = e
+
+    t = threading.Thread(target=_worker, daemon=True, name=f"watchdog-{label}")
+    t.start()
+    t.join(timeout_s)
+    if t.is_alive():
+        raise _BatchTimeout(
+            f"{label} produced no result within {timeout_s:.0f}s "
+            "(wedged call abandoned — retry takes a fresh connection)"
+        )
+    if "error" in box:
+        raise box["error"]
+    return box["result"]
+
 
 
 def marker_extract_chunked(
@@ -1007,6 +1081,283 @@ def marker_extract_chunked(
     )
 
 
+# ─── 2d. fastpath VLM batches under a client watchdog (D1) ──────────────────
+#
+# D1 (binding, 2026-10-06): on the real 800-page Goodfellow book the fastpath
+# lane's SINGLE monolithic marker call over all flagged pages wedged twice at
+# ~17 min — make_hpub at 0% CPU, llama-server alive but silent, log frozen.
+# T1's chunk machinery guarded only the full lane. The fix runs flagged pages
+# in bounded batches: per-batch client timeout, one fresh-connection retry,
+# heartbeat beat per batch. A batch that fails twice DEGRADES: its pages fall
+# back to the pdftext splice (I2) with a visible record (I5) — and the font
+# audit's shipped-lie check below still rejects the book loudly if a degraded
+# page's fonts lie. Never silent.
+
+FASTPATH_BATCH_PAGES = 50  # VLM pages measure 2-4 s/page → ~3 min/batch
+FASTPATH_BATCH_TIMEOUT_S = 600.0  # per-batch client deadline (I1)
+FASTPATH_BATCH_ATTEMPTS = 2  # original + one fresh-connection retry
+
+
+def marker_extract_flagged_batched(
+    pdf_path: str,
+    flagged: list[int],
+    cache_dir: Path | None = None,
+    *,
+    extract_one=None,
+    batch_pages: int = FASTPATH_BATCH_PAGES,
+    timeout_s: float = FASTPATH_BATCH_TIMEOUT_S,
+    attempts: int = FASTPATH_BATCH_ATTEMPTS,
+) -> tuple[str, dict, dict, set[int], set[int]]:
+    """The fastpath lane's VLM pass over `flagged` (0-based page indices) in
+    batches of `batch_pages`. Each batch is one marker_extract page_range
+    call under the watchdog; a retry constructs a fresh converter + fresh
+    surya client (marker_extract builds both per call — that IS the fresh
+    connection). Returns (md, tree, images, vlm_pages, degraded): vlm_pages
+    are the pages marker actually served (tree /page/<idx> ids, 0-based);
+    degraded pages failed every attempt and fall back to pdftext upstream."""
+    if extract_one is None:
+        def extract_one(batch: list[int]):
+            return marker_extract(pdf_path, cache_dir=cache_dir, page_range=batch)
+
+    batches = [
+        flagged[i : i + batch_pages] for i in range(0, len(flagged), batch_pages)
+    ]
+    md_parts: list[str] = []
+    children: list[dict] = []
+    images: dict = {}
+    body_font_size = 10.0
+    vlm_pages: set[int] = set()
+    degraded: set[int] = set()
+    with _Heartbeat("fastpath VLM batches") as hb:
+        for bi, batch in enumerate(batches):
+            hb.beat()  # per-batch progress pulse — the pass can never go silent
+            log(
+                f"fastpath VLM batch {bi + 1}/{len(batches)}: "
+                f"{len(batch)} pages ({batch[0] + 1}-{batch[-1] + 1})"
+            )
+            last_exc: Exception | None = None
+            for attempt in range(1, attempts + 1):
+                try:
+                    if attempt > 1:
+                        log(
+                            f"fastpath VLM batch {bi + 1}: fresh connection "
+                            f"(attempt {attempt}/{attempts})"
+                        )
+                    md_b, tree_b, imgs = _call_with_watchdog(
+                        lambda: extract_one(batch), timeout_s,
+                        f"fastpath VLM batch {bi + 1}",
+                    )
+                    md_parts.append(md_b)
+                    for p in tree_b.get("children") or []:
+                        m = re.match(r"/page/(\d+)/", p.get("id") or "")
+                        if m:
+                            children.append(p)
+                            vlm_pages.add(int(m.group(1)))
+                    images.update(imgs)
+                    body_font_size = tree_b.get("body_font_size", body_font_size)
+                    break
+                except _BatchTimeout as e:
+                    last_exc = e
+                    log(f"fastpath VLM batch {bi + 1}: {e}")
+                except Exception as e:  # noqa: BLE001 — loud marker death: retry fresh
+                    last_exc = e
+                    log(
+                        f"fastpath VLM batch {bi + 1}: {type(e).__name__}: {e} "
+                        f"— retrying on a fresh connection"
+                    )
+            else:
+                degraded.update(batch)
+                log(
+                    f"fastpath VLM batch {bi + 1}: DEGRADED after {attempts} "
+                    f"attempts ({type(last_exc).__name__}) — pages "
+                    f"{[p + 1 for p in batch]} fall back to pdftext with a "
+                    "visible degraded record (I2/I5); if their fonts lie, "
+                    "the book rejects reason=font_lie below"
+                )
+    return (
+        "\n\n".join(md_parts),
+        {"children": children, "body_font_size": body_font_size},
+        images,
+        vlm_pages,
+        degraded,
+    )
+
+
+# ─── 2e. OCR rescue for no-text pages (T3.1, receipt R4) ────────────────────
+#
+# R4: scanned/image-only PDFs used to die at the coverage gate (exit 2) even
+# though the OCR machinery sits in the venv. No-text pages now render via
+# pypdfium2 (already a dependency) and recognize via surya's OCR backend
+# (llama-server, the same server the VLM lane uses) — provenance 'ocr',
+# per-page confidence from the model's mean token probabilities. Pages below
+# OCR_MIN_CONFIDENCE, blank pages, and batches that fail every attempt are
+# NOT silently dropped: low-confidence/failed pages escalate to the VLM lane
+# (marker full-page OCR), blanks are recorded excluded (T3.2's visible
+# record). The batch loop runs under the same D1 watchdog as the fastpath
+# VLM lane — the wedge class is the same, so the contract is the same.
+
+OCR_BATCH_PAGES = 8
+OCR_BATCH_TIMEOUT_S = 600.0  # per-batch client deadline (I1/D1)
+OCR_BATCH_ATTEMPTS = 2  # original + one fresh-connection retry
+OCR_MIN_CONFIDENCE = 0.5  # below this a page escalates to the VLM lane
+OCR_RENDER_SCALE = 2.0  # 144 dpi: plenty for book text, ~1/4 the tokens of 300 dpi
+
+
+def _render_page_images(pdf_path: str, indices: list[int]) -> list:
+    """No-text pages → PIL images via pypdfium2 (the same renderer marker
+    uses downstream, already in the venv — no new deps, Ruling 4.12)."""
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(pdf_path)
+    try:
+        images = []
+        for i in indices:
+            page = pdf[i]
+            images.append(page.render(scale=OCR_RENDER_SCALE).to_pil())
+            page.close()
+        return images
+    finally:
+        pdf.close()
+
+
+def _surya_full_page_ocr(images: list, manager):
+    """One full-page recognition request per image through surya's OCR
+    backend (llama-server). full_page=True is the most accurate path and
+    needs no layout model for the common case."""
+    from surya.recognition import RecognitionPredictor
+
+    return RecognitionPredictor(manager=manager)(images=images, full_page=True)
+
+
+def _page_ocr_text(page_result) -> tuple[str, float]:
+    """PageOCRResult → (text, confidence). Text blocks joined by newlines;
+    confidence = mean block confidence (surya: mean token probability over
+    the block's output), 0.0 when nothing was recognized."""
+    texts: list[str] = []
+    confs: list[float] = []
+    for b in page_result.blocks:
+        if getattr(b, "skipped", False) or getattr(b, "error", False):
+            continue
+        t = strip_html(getattr(b, "html", "") or "").strip()
+        if not t:
+            continue
+        texts.append(t)
+        confs.append(float(getattr(b, "confidence", 0.0) or 0.0))
+    return "\n".join(texts), (sum(confs) / len(confs) if confs else 0.0)
+
+
+def ocr_rescue_pages(
+    pdf_path: str,
+    page_indices: list[int],
+    *,
+    recognize=None,
+    batch_pages: int = OCR_BATCH_PAGES,
+    timeout_s: float = OCR_BATCH_TIMEOUT_S,
+    attempts: int = OCR_BATCH_ATTEMPTS,
+) -> tuple[dict[int, dict], set[int], set[int]]:
+    """Recognize no-text pages in bounded batches under the D1 watchdog.
+
+    Returns (served, escalate, excluded):
+      served    {0-based page: {"text", "confidence"}} — provenance 'ocr'
+      escalate  pages the VLM lane must take over (failed batches or
+                confidence < OCR_MIN_CONFIDENCE)
+      excluded  blank pages (nothing to read) — recorded, never narrated
+    """
+    if recognize is None:
+        recognize = _surya_full_page_ocr
+    served: dict[int, dict] = {}
+    escalate: set[int] = set()
+    excluded: set[int] = set()
+    if not page_indices:
+        return served, escalate, excluded
+    # surya binds its settings at import; keep stderr on the progress protocol
+    os.environ.setdefault("DISABLE_TQDM", "true")
+    from surya.inference import SuryaInferenceManager
+
+    manager = None
+    batches = [
+        page_indices[i : i + batch_pages]
+        for i in range(0, len(page_indices), batch_pages)
+    ]
+    with _Heartbeat("OCR rescue") as hb:
+        for bi, batch in enumerate(batches):
+            hb.beat()  # per-batch progress pulse — the pass can never go silent
+            log(f"OCR batch {bi + 1}/{len(batches)}: pages {[i + 1 for i in batch]}")
+            images = _render_page_images(pdf_path, batch)
+            results = None
+            for attempt in range(1, attempts + 1):
+                try:
+                    if manager is None or attempt > 1:
+                        # fresh client (and, if the previous one died, a fresh
+                        # server) per retry — the D1 retry contract
+                        if attempt > 1:
+                            log(
+                                f"OCR batch {bi + 1}: fresh connection "
+                                f"(attempt {attempt}/{attempts})"
+                            )
+                        manager = SuryaInferenceManager()
+                    results = _call_with_watchdog(
+                        lambda: recognize(images, manager),
+                        timeout_s,
+                        f"OCR batch {bi + 1}",
+                    )
+                    break
+                except _BatchTimeout as e:
+                    log(f"OCR batch {bi + 1}: {e}")
+                except Exception as e:  # noqa: BLE001 — retry once fresh, then escalate
+                    log(f"OCR batch {bi + 1}: {type(e).__name__}: {e}")
+            if results is None:
+                escalate.update(batch)
+                log(
+                    f"OCR batch {bi + 1}: failed after {attempts} attempts — "
+                    f"pages {[i + 1 for i in batch]} escalate to the VLM lane"
+                )
+                continue
+            for i, res in zip(batch, results):
+                text, conf = _page_ocr_text(res)
+                if not text:
+                    excluded.add(i)
+                elif conf < OCR_MIN_CONFIDENCE:
+                    escalate.add(i)
+                else:
+                    served[i] = {"text": text, "confidence": round(conf, 3)}
+    log(
+        f"OCR rescue: {len(served)} pages served, {len(escalate)} escalated "
+        f"to the VLM lane, {len(excluded)} blank/excluded"
+    )
+    return served, escalate, excluded
+
+
+# Confidence cap for pages whose VLM batch degraded (T2.5): the shipped text
+# is the pdftext layer, so the page reads — but its math/plates were never
+# recovered, and if its fonts lie the font-lie shipped check rejects the book
+# outright. The record + cap keep the degradation visible (I3/I5) without
+# disturbing the interpolation invariant (anchored pages only).
+VLM_DEGRADED_CONFIDENCE_CAP = 0.5
+
+
+def _mark_excluded_and_degraded(
+    manifests: list[dict], excluded: set[int], degraded: set[int]
+) -> None:
+    """T3.2/T2.5 visible records on every manifest variant (the best-of
+    selector may ship either): excluded low-text pages class visual with a
+    low_text_excluded record; VLM-degraded pages carry vlm_degraded + a
+    capped confidence (interpolated pages keep their exact 0.5*min(anchors)
+    value — the hell harness pins that invariant)."""
+    for m in manifests:
+        for p in m["alignment"]:
+            pno = p["page"] - 1
+            if pno in excluded:
+                p["page_class"] = "visual"
+                p["low_text_excluded"] = True
+            if pno in degraded:
+                p["vlm_degraded"] = True
+                if p["method"] != "interpolated":
+                    p["confidence"] = round(
+                        min(p["confidence"], VLM_DEGRADED_CONFIDENCE_CAP), 3
+                    )
+
+
 # ─── 3. alignment (shingle anchoring, from phase-0 align.py) ─────────────────
 
 # K1 (CJK stretch, r1 P18): CJK ideographs, kana, hangul and fullwidth
@@ -1049,6 +1400,12 @@ def classify_pages(tree: dict) -> dict[int, str]:
     blocks instead of skipping them silently."""
     classes: dict[int, str] = {}
     for pno, page in enumerate(tree.get("children") or [], start=1):
+        # GLM returns an explicit empty array for intentionally blank pages.
+        # They are excluded like other visual-only pages, not scored as prose
+        # with zero containment. Marker behavior remains unchanged.
+        if page.get("extraction") == "glm-ocr" and not page.get("children"):
+            classes[pno] = "visual"
+            continue
         page_bbox = page.get("bbox")
         page_area = (
             (page_bbox[2] - page_bbox[0]) * (page_bbox[3] - page_bbox[1]) if page_bbox else 0
@@ -1836,6 +2193,60 @@ def gate_book(manifest: dict, md_text: str, tree: dict, containment: dict) -> No
 
 # ─── main ────────────────────────────────────────────────────────────────────
 
+def publish_glm_directory(out_dir: Path, md_text: str, manifest: dict, images: dict) -> None:
+    """Stage GLM artifacts and publish manifest last.
+
+    The book directory also owns the source PDF and extraction.json, so it
+    cannot be swapped wholesale. Removing any old manifest before the commit
+    ensures an interrupted publish is resumable, never a ready manifest that
+    advertises missing assets.
+    """
+    staging = out_dir / f".glm-publish-{os.getpid()}"
+    if staging.exists():
+        shutil.rmtree(staging)
+    (staging / "assets").mkdir(parents=True)
+    try:
+        (staging / "content.md").write_text(md_text, encoding="utf-8")
+        (staging / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        for name, image in images.items():
+            target = staging / "assets" / name
+            if isinstance(image, bytes):
+                target.write_bytes(image)
+            else:
+                image.save(target)
+        (out_dir / "manifest.json").unlink(missing_ok=True)
+        (out_dir / "assets").mkdir(exist_ok=True)
+        for name in images:
+            os.replace(staging / "assets" / name, out_dir / "assets" / name)
+        os.replace(staging / "content.md", out_dir / "content.md")
+        os.replace(staging / "manifest.json", out_dir / "manifest.json")
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+
+
+def publish_glm_hpub(out_hpub: Path, pdf_path: Path, md_text: str, manifest: dict, images: dict) -> None:
+    """Write a complete archive beside its destination, then atomically replace."""
+    tmp = out_hpub.with_name(f".{out_hpub.name}.{os.getpid()}.tmp")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.write(pdf_path, "book.pdf")
+            archive.writestr("content.md", md_text)
+            archive.writestr("manifest.json", json.dumps(manifest, indent=2))
+            import io
+
+            for name, image in images.items():
+                if isinstance(image, bytes):
+                    archive.writestr(f"assets/{name}", image)
+                else:
+                    buf = io.BytesIO()
+                    image.save(buf, format=image.format or "PNG")
+                    archive.writestr(f"assets/{name}", buf.getvalue())
+        os.replace(tmp, out_hpub)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _classify_error(e: Exception) -> tuple[str, str, int]:
     """Map an unexpected exception onto the structured envelope
     {status, reason, detail} + a mapped exit (constitution I1/I5: a failure
@@ -1886,6 +2297,17 @@ def _main_impl() -> None:
     out.add_argument("--out-dir", help="write unpacked artifacts into this directory")
     ap.add_argument("--title", default=None, help="book title (default: PDF metadata or filename)")
     ap.add_argument(
+        "--extractor",
+        choices=("marker", "glm-ocr"),
+        default="marker",
+        help="extraction backend (default: marker; glm-ocr is an explicit hosted BYOK lane)",
+    )
+    ap.add_argument(
+        "--cancel-file",
+        default=None,
+        help="GLM-OCR: cancel at a checkpoint boundary when this file exists",
+    )
+    ap.add_argument(
         "--workdir",
         default=None,
         help="cache directory for marker output (speeds up alignment iteration)",
@@ -1911,6 +2333,17 @@ def _main_impl() -> None:
     if not pdf_path.is_file():
         emit({"status": "error", "detail": f"not a file: {pdf_path}"}, 1)
 
+    if args.extractor == "glm-ocr" and (args.epub or args.use_llm):
+        emit(
+            {
+                "status": "error",
+                "reason": "invalid_options",
+                "stage": "glm-ocr",
+                "detail": "--epub and --use-llm belong to other lanes; select only one extraction backend.",
+            },
+            1,
+        )
+
     title = args.title or pdf_path.stem
 
     log("1/6 text-layer coverage check")
@@ -1925,11 +2358,13 @@ def _main_impl() -> None:
     if any(despaced):
         log(f"letter-spaced text layer repaired on {sum(despaced)}/{len(page_texts)} pages")
     page_texts = list(page_texts)
-    coverage_check(page_texts)
+    coverage_report(page_texts, allow_scanned=args.extractor == "glm-ocr")
 
     images: dict = {}
     splice_parts: dict[int, str] = {}
     flagged: list[int] | None = None
+    ocr_served: dict[int, dict] = {}
+    excluded_low_text: set[int] = set()
     if args.epub:
         # Fusion lane (A7): EPUB supplies clean text, PDF supplies geometry.
         # No Marker, no llama-server, no GPU grind.
@@ -1952,35 +2387,126 @@ def _main_impl() -> None:
         except Exception as e:  # noqa: BLE001
             emit({"status": "error", "stage": "fusion", "detail": str(e)}, 1)
             return
+    elif args.extractor == "glm-ocr":
+        log(f"2/6 hosted GLM-OCR extraction ({len(page_texts)} pages)")
+        workdir_glm = (
+            Path(args.workdir)
+            if args.workdir
+            else (Path(args.out_dir) / ".work")
+            if args.out_dir
+            else Path(args.out_hpub).with_suffix(".work")
+        )
+        try:
+            from glm_ocr import glm_ocr_extract
+
+            md_text, tree, images, splice_parts, glm_report = glm_ocr_extract(
+                str(pdf_path),
+                page_texts,
+                workdir_glm,
+                cancel_file=Path(args.cancel_file) if args.cancel_file else None,
+                progress=log,
+            )
+            # Every page came from hosted OCR, including scanned pages. Score
+            # alignment against that provider witness, never an empty/lying
+            # embedded text layer.
+            flagged = list(range(len(page_texts)))
+            scan_stats = None
+        except Exception as e:  # noqa: BLE001 — adapter supplies safe structured errors
+            result = getattr(e, "result", None)
+            if result:
+                emit(result, getattr(e, "exit_code", 1))
+            emit(
+                {
+                    "status": "error",
+                    "reason": "glm_ocr",
+                    "stage": "glm-ocr",
+                    "detail": f"{type(e).__name__}: {e}",
+                },
+                1,
+            )
+            return
     else:
         log(f"2/6 marker extraction ({len(page_texts)} pages — this is the slow part)")
         try:
             flagged = None
             scan_stats: dict | None = None
             if not args.use_llm and not args.no_fastpath:
-                flagged, low_text, raw_pages, scan_stats = fastpath_scan(str(pdf_path))
-                if not flagged:
+                flagged, _low_text, raw_pages, scan_stats = fastpath_scan(str(pdf_path))
+                # T3.1: no-text pages route to OCR rescue (llama-server), not
+                # to the book-binary graveyard. Pages whose fonts the cmap
+                # audit flags are EXCLUDED from OCR — a lying font's render
+                # is untrustworthy by definition (E2); the VLM lane owns them.
+                no_text = {
+                    i
+                    for i, t in enumerate(page_texts)
+                    if _text_layer_chars(t) < MIN_PAGE_TEXT_CHARS
+                }
+                if no_text:
+                    n = len(page_texts)
+                    edge = max(2, int(0.05 * n))
+                    font_lie = {int(k) for k in (scan_stats.get("font_lie") or {})}
+                    ocr_candidates = sorted(no_text - font_lie)
+                    if len(no_text) / n <= MAX_NOTEXT_FRACTION:
+                        # Occasional scan pages inside a digital book: only
+                        # mid-book pages are rescued. Edge no-text pages
+                        # (covers/title/plates) are recorded excluded (T3.2)
+                        # — narrating them was never worth the cost.
+                        edge_pages = {i for i in ocr_candidates if i < edge or i >= n - edge}
+                        ocr_candidates = sorted(set(ocr_candidates) - edge_pages)
+                        excluded_low_text |= edge_pages
+                    if ocr_candidates:
+                        require_ocr_backend()  # K4: loud reject + install hint
+                        ensure_llama_cpp()
+                        served, escalate, blank = ocr_rescue_pages(
+                            str(pdf_path), ocr_candidates
+                        )
+                        ocr_served.update(served)
+                        excluded_low_text |= blank
+                        scan_stats["ocr"] = {
+                            str(i + 1): v["confidence"] for i, v in served.items()
+                        }
+                        scan_stats["ocr_escalated"] = sorted(i + 1 for i in escalate)
+                        scan_stats["low_text_excluded"] = sorted(
+                            i + 1 for i in excluded_low_text
+                        )
+                        log(
+                            f"OCR rescue: {len(served)} pages served (provenance ocr), "
+                            f"{len(escalate)} escalated to the VLM lane, "
+                            f"{len(blank)} blank"
+                        )
+                        # OCR-served pages leave the VLM flag; escalated and
+                        # font-lie pages stay in it.
+                        flagged = sorted(set(flagged or []) - set(ocr_served))
+                        if escalate:
+                            flagged = sorted(set(flagged or []) | escalate)
+                if not flagged and not ocr_served:
                     # Zero-flag fix (r5 E3): a clean prose book flags nothing,
                     # and an empty page_range crashes marker inside the hybrid
                     # lane ("max() iterable argument is empty" — sanity,
                     # rotated, broken-xref all died exit 1). No flagged pages
-                    # IS the full marker pass.
+                    # and no OCR-served pages IS the full marker pass.
                     flagged = None
-                elif len(flagged) > FASTPATH_MAX_FLAGGED_FRACTION * len(page_texts):
+                elif flagged and len(flagged) > FASTPATH_MAX_FLAGGED_FRACTION * len(
+                    page_texts
+                ):
                     log(
                         f"fast path off: {len(flagged)}/{len(page_texts)} pages flagged "
                         "— full marker pass is simpler"
                     )
                     flagged = None
-            if flagged is not None:
-                md_text, tree, images, splice_parts = hybrid_marker_extract(
-                    str(pdf_path),
-                    len(page_texts),
-                    flagged,
-                    low_text,
-                    raw_pages,
-                    Path(args.workdir) / "marker" if args.workdir else None,
+            if flagged is not None or ocr_served:
+                md_text, tree, images, splice_parts, vlm_pages, vlm_degraded = (
+                    hybrid_marker_extract(
+                        str(pdf_path),
+                        len(page_texts),
+                        flagged or [],
+                        raw_pages,
+                        Path(args.workdir) / "marker" if args.workdir else None,
+                        ocr_parts={i: v["text"] for i, v in ocr_served.items()},
+                    )
                 )
+                if scan_stats is not None and vlm_degraded:
+                    scan_stats["vlm_degraded"] = sorted(p + 1 for p in vlm_degraded)
             else:
                 workdir_marker = Path(args.workdir) / "marker" if args.workdir else None
                 if len(page_texts) > MARKER_CHUNK_PAGES:
@@ -2002,7 +2528,7 @@ def _main_impl() -> None:
             {
                 "status": "rejected",
                 "reason": "empty_extraction",
-                "detail": "Marker produced no usable text layer.",
+                "detail": f"{args.extractor} produced no usable text layer.",
             },
             3,
         )
@@ -2030,12 +2556,29 @@ def _main_impl() -> None:
         splice_parts[i] = part.translate(_LIGATURES)
     # The VLM-lane witness is the splice part of a page the router flagged
     # (flagged is None/[] in the full and fusion lanes -> all pdftext/epub).
-    provider_parts = {i: splice_parts[i] for i in (flagged or []) if splice_parts.get(i)}
+    # vlm_pages are the pages the VLM lane ACTUALLY served — degraded batches
+    # and OCR-rescued pages are excluded, so their provenance stays honest.
+    vlm_pages = locals().get("vlm_pages") or set()
+    if args.extractor == "glm-ocr":
+        # Hosted pages carry their own page witness: containment must compare
+        # GLM output with GLM output, never with an empty/lying native layer.
+        provider_parts = {
+            i: splice_parts[i] for i in range(len(page_texts)) if splice_parts.get(i)
+        }
+    else:
+        provider_parts = {i: splice_parts[i] for i in vlm_pages if splice_parts.get(i)}
     witness_texts, witness_src = splice_witnesses(
-        len(page_texts), page_texts, provider_parts, "epub" if args.epub else "pdftext"
+        len(page_texts),
+        page_texts,
+        provider_parts,
+        "glm-ocr" if args.extractor == "glm-ocr" else "epub" if args.epub else "pdftext",
+        ocr_parts={i: v["text"] for i, v in ocr_served.items()},
     )
 
-    cfg = llm_config() if not args.epub else None
+    # Hosted OCR performs deterministic local normalisation only. Do not
+    # silently send its pages to a second provider merely because an LLM
+    # cleanup key happens to be configured for Marker.
+    cfg = llm_config() if not args.epub and args.extractor == "marker" else None
     if cfg:
         # Targeted cleanup (Tadelis lesson, 2026-09-02): a blind full-book
         # pass rewrites healthy pages and LOWERS containment (prose_mean
@@ -2076,6 +2619,8 @@ def _main_impl() -> None:
             log("3/6 llm cleanup: preliminary alignment found no damaged pages — nothing to repair")
     elif args.epub:
         log("3/6 llm cleanup skipped (fusion lane — epub text is publisher-clean)")
+    elif args.extractor == "glm-ocr":
+        log("3/6 llm cleanup skipped (GLM-OCR uses deterministic local normalisation)")
     else:
         log("3/6 llm cleanup pass skipped (no API key configured)")
 
@@ -2101,9 +2646,11 @@ def _main_impl() -> None:
         "pdf": str(pdf_path),
         "title": title,
         "pages": len(page_texts),
-        "lane": "epub-fusion" if args.epub else "marker-llm" if args.use_llm else (
+        "lane": "epub-fusion" if args.epub else "glm-ocr" if args.extractor == "glm-ocr" else "marker-llm" if args.use_llm else (
             "fastpath-hybrid" if locals().get("scan_stats") is not None else "marker-full"
         ),
+        "extractor": args.extractor,
+        "extraction": locals().get("glm_report"),
         "scan": locals().get("scan_stats"),
         "quality": quality,
         "elapsed_s": round(time.monotonic() - _T0, 1),
@@ -2123,8 +2670,17 @@ def _main_impl() -> None:
 
     log("4/6 page alignment + manifest (best-of: token vs char)")
     token_manifest = build_manifest(title, md_text, witness_texts, tree)
-    token_containment = containment_check(md_text, witness_texts, token_manifest["alignment"])
     char_manifest = build_manifest_chars(title, md_text, witness_texts, tree)
+    # T3.2/T2.5 visible records, on BOTH manifest variants (best-of may ship
+    # either): excluded low-text pages class visual; VLM-degraded pages
+    # carry vlm_degraded + capped confidence. Containment then excludes the
+    # former and the gate sees the latter honestly.
+    _scan = scan_stats or {}
+    _vlm_degraded = {int(p) - 1 for p in _scan.get("vlm_degraded") or []}
+    _mark_excluded_and_degraded(
+        [token_manifest, char_manifest], excluded_low_text, _vlm_degraded
+    )
+    token_containment = containment_check(md_text, witness_texts, token_manifest["alignment"])
     char_containment = containment_check_chars(
         md_text, witness_texts, char_manifest["alignment"]
     )
@@ -2151,6 +2707,35 @@ def _main_impl() -> None:
         attach_span_confidence(spans, manifest)
     else:
         spans = alignment_spans(manifest, witness_src)
+    if args.extractor == "glm-ocr":
+        glm_report = locals()["glm_report"]
+        page_provenance = {page["source_page"]: page for page in glm_report["pages"]}
+        manifest["extraction"] = glm_report
+        for page in manifest["alignment"]:
+            provenance = page_provenance[page["page"]]
+            # Hosted GLM returns page-aligned content directly: no shingle
+            # interpolation is required. Non-empty pages are direct anchors;
+            # blank pages remain visual/excluded rather than fake anchors.
+            if page.get("md_char_start") is not None:
+                page["method"] = "anchored"
+                page["confidence"] = 1.0
+            else:
+                page["method"] = "excluded"
+                page["page_class"] = "visual"
+            page["witness"] = "glm-ocr"
+            page["extraction"] = "glm-ocr"
+            page["provider"] = glm_report["provider"]
+            page["model"] = glm_report["model"]
+            page["adapter_version"] = glm_report["adapter_version"]
+            page["source_page"] = provenance["source_page"]
+            page["provider_request_id"] = provenance["request_id"]
+        for span in spans:
+            provenance = page_provenance[span["page"]]
+            span["source"] = "glm-ocr"
+            span["provider"] = glm_report["provider"]
+            span["model"] = glm_report["model"]
+            span["adapter_version"] = glm_report["adapter_version"]
+            span["provider_request_id"] = provenance["request_id"]
     manifest["spans"] = spans
     log(
         f"best-of: token={best_of['scores']['token']:.3f} "
@@ -2278,6 +2863,21 @@ def _main_impl() -> None:
                     )
                 containment["longest_failing_run"] = longest
 
+    if args.extractor == "glm-ocr":
+        # Hosted pages are already page-aligned; direct non-empty pages count
+        # as anchors BEFORE the backstop gate runs. Blank pages have no splice
+        # span and stay excluded rather than becoming fake anchors.
+        for span in spans:
+            page = manifest["alignment"][span["page"] - 1]
+            if page.get("md_char_start") is None:
+                page["md_char_start"] = span["md_char_start"]
+                page["md_char_end"] = span["md_char_end"]
+            page["method"] = "anchored"
+            page["confidence"] = 1.0
+        for page in manifest["alignment"]:
+            if page.get("md_char_start") is None:
+                page["method"] = "excluded"
+                page["page_class"] = "visual"
     gate_book(manifest, md_text, tree, containment)
     log(f"gate passed: {manifest.get('gate')}")
 
@@ -2285,16 +2885,19 @@ def _main_impl() -> None:
     if args.out_dir:
         out_dir = Path(args.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "content.md").write_text(md_text, encoding="utf-8")
-        (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        if images:
-            assets = out_dir / "assets"
-            assets.mkdir(exist_ok=True)
-            for name, img in images.items():
-                if isinstance(img, bytes):
-                    (assets / name).write_bytes(img)
-                else:
-                    img.save(assets / name)
+        if args.extractor == "glm-ocr":
+            publish_glm_directory(out_dir, md_text, manifest, images)
+        else:
+            (out_dir / "content.md").write_text(md_text, encoding="utf-8")
+            (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            if images:
+                assets = out_dir / "assets"
+                assets.mkdir(exist_ok=True)
+                for name, img in images.items():
+                    if isinstance(img, bytes):
+                        (assets / name).write_bytes(img)
+                    else:
+                        img.save(assets / name)
         emit(
             {
                 "status": "ok",
@@ -2310,19 +2913,22 @@ def _main_impl() -> None:
     else:
         out_hpub = Path(args.out_hpub)
         out_hpub.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(out_hpub, "w", zipfile.ZIP_DEFLATED) as z:
-            z.write(pdf_path, "book.pdf")
-            z.writestr("content.md", md_text)
-            z.writestr("manifest.json", json.dumps(manifest, indent=2))
-            import io
+        if args.extractor == "glm-ocr":
+            publish_glm_hpub(out_hpub, pdf_path, md_text, manifest, images)
+        else:
+            with zipfile.ZipFile(out_hpub, "w", zipfile.ZIP_DEFLATED) as z:
+                z.write(pdf_path, "book.pdf")
+                z.writestr("content.md", md_text)
+                z.writestr("manifest.json", json.dumps(manifest, indent=2))
+                import io
 
-            for name, img in images.items():
-                if isinstance(img, bytes):
-                    z.writestr(f"assets/{name}", img)
-                else:
-                    buf = io.BytesIO()
-                    img.save(buf, format=img.format or "PNG")
-                    z.writestr(f"assets/{name}", buf.getvalue())
+                for name, img in images.items():
+                    if isinstance(img, bytes):
+                        z.writestr(f"assets/{name}", img)
+                    else:
+                        buf = io.BytesIO()
+                        img.save(buf, format=img.format or "PNG")
+                        z.writestr(f"assets/{name}", buf.getvalue())
         emit(
             {
                 "status": "ok",
